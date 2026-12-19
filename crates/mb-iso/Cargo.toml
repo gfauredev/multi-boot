@@ -1,0 +1,15 @@
+[package]
+name = "mb-iso"
+description = "ISO 9660 / El Torito / hybrid image probing (no_std)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mb-blockdev.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

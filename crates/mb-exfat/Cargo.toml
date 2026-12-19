@@ -1,0 +1,16 @@
+[package]
+name = "mb-exfat"
+description = "exFAT reader, writer (contiguous allocation) and formatter (no_std)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mb-blockdev.workspace = true
+
+[dev-dependencies]
+mb-blockdev = { workspace = true, features = ["std"] }
+proptest.workspace = true
+
+[lints]
+workspace = true

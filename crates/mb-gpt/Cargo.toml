@@ -1,0 +1,16 @@
+[package]
+name = "mb-gpt"
+description = "GPT read/write and boot-time partition windows (no_std)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mb-blockdev.workspace = true
+crc32fast.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

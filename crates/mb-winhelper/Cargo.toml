@@ -1,0 +1,27 @@
+[package]
+name = "mb-winhelper"
+description = "Windows PE helper: attaches the ISO multiboot booted from as a DVD drive for Windows Setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mbwin"
+path = "src/main.rs"
+
+[dependencies]
+mb-image.workspace = true
+mb-journal.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Vhd",
+    "Win32_System_Registry",
+    "Win32_System_IO",
+] }
+
+[lints]
+workspace = true

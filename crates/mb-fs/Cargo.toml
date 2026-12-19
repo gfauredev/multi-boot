@@ -1,0 +1,17 @@
+[package]
+name = "mb-fs"
+description = "The data partition's file system: exFAT or FAT32 behind one API (no_std)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mb-blockdev.workspace = true
+mb-exfat.workspace = true
+mb-fat.workspace = true
+
+[dev-dependencies]
+mb-blockdev = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

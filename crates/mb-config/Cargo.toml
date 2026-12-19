@@ -1,0 +1,13 @@
+[package]
+name = "mb-config"
+description = "Configuration schema shared by the firmware app and the host tool (no_std)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

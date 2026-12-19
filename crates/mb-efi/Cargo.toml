@@ -1,0 +1,28 @@
+[package]
+name = "mb-efi"
+description = "UEFI boot menu: boots ISO images from the exFAT data partition"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mb-efi"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+mb-blockdev.workspace = true
+mb-gpt.workspace = true
+mb-exfat.workspace = true
+mb-fs.workspace = true
+mb-iso.workspace = true
+mb-config.workspace = true
+mb-image.workspace = true
+mb-journal.workspace = true
+log.workspace = true
+uefi = { workspace = true, features = ["alloc", "global_allocator"] }
+uefi-raw.workspace = true
+
+[lints]
+workspace = true

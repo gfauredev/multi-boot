@@ -1,0 +1,404 @@
+# Per-system builds, checks and dev shell.
+{
+  pkgs,
+  crane,
+  nixpkgs,
+}:
+let
+  inherit (pkgs) lib;
+  toolchain = pkgs.rust-bin.fromRustupToolchainFile ../rust-toolchain.toml;
+  craneLib = (crane.mkLib pkgs).overrideToolchain (_: toolchain);
+
+  src = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [
+      ../Cargo.toml
+      ../Cargo.lock
+      ../.cargo
+      ../rust-toolchain.toml
+      ../crates
+      ../tests/payload
+    ];
+  };
+
+  common = {
+    inherit src;
+    strictDeps = true;
+    version = "0.1.0";
+    # Reproducibility: fixed timestamps for anything embedding one.
+    SOURCE_DATE_EPOCH = "1767225600";
+  };
+
+  # Host crates (default workspace members).
+  hostDeps = craneLib.buildDepsOnly (common // { pname = "multiboot-deps"; });
+
+  # UEFI binaries: no_std, so build in one step (no dummy-source deps build).
+  uefiTargets = {
+    x86_64 = "BOOTX64.EFI";
+    aarch64 = "BOOTAA64.EFI";
+    i686 = "BOOTIA32.EFI";
+  };
+  mkEfi =
+    crate: target: name:
+    craneLib.buildPackage (
+      common
+      // {
+        pname = "${crate}-${target}";
+        cargoArtifacts = null;
+        cargoExtraArgs = "-p ${crate} --target ${target}-unknown-uefi";
+        doCheck = false;
+        installPhaseCommand = ''
+          mkdir -p $out
+          cp target/${target}-unknown-uefi/release/${crate}.efi $out/${name}
+        '';
+      }
+    );
+  efi = lib.mapAttrs (target: name: mkEfi "mb-efi" target name) uefiTargets;
+  # Legacy BIOS boot code (x86 only): stage 1 (MBR code) and stage 2.
+  bios = craneLib.buildPackage (
+    common
+    // {
+      pname = "mb-bios";
+      cargoArtifacts = null;
+      cargoExtraArgs = "-p mb-bios --target x86_64-unknown-none";
+      doCheck = false;
+      nativeBuildInputs = [ pkgs.binutils-unwrapped ];
+      installPhaseCommand = ''
+        mkdir -p $out
+        elf=target/x86_64-unknown-none/release/mb-bios
+        objcopy -O binary -j .mbr $elf $out/mbr.bin
+        objcopy -O binary -R .mbr $elf $out/stage2.bin
+        test "$(stat -c %s $out/mbr.bin)" -le 424
+      '';
+    }
+  );
+  # Windows PE helper run by the temporary answer file (mb_image::windows):
+  # cross-compiled with MinGW (static CRT, no timestamp in the PE header).
+  winCross = pkgs.pkgsCross.mingw-msvcrt-x86_64;
+  winHelper = craneLib.buildPackage (
+    common
+    // {
+      pname = "mb-winhelper";
+      cargoArtifacts = null;
+      cargoExtraArgs = "-p mb-winhelper";
+      CARGO_BUILD_TARGET = "x86_64-pc-windows-gnu";
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = "${winCross.stdenv.cc}/bin/x86_64-w64-mingw32-gcc";
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS = "-L native=${winCross.windows.pthreads}/lib -C link-arg=-Wl,--no-insert-timestamp";
+      # dlltool (windows-sys import libraries) is on PATH through the wrapper.
+      depsBuildBuild = [ winCross.stdenv.cc ];
+      doCheck = false;
+      installPhaseCommand = ''
+        mkdir -p $out
+        cp target/x86_64-pc-windows-gnu/release/mbwin.exe $out/mbwin-x64.exe
+      '';
+    }
+  );
+  efiAll = pkgs.runCommand "multiboot-efi" { } (
+    ''
+      mkdir -p $out/bios
+      ${lib.concatMapStringsSep "\n" (d: "cp ${d}/* $out/") (lib.attrValues efi)}
+      cp ${bios}/* $out/bios/
+    ''
+    + lib.optionalString pkgs.stdenv.hostPlatform.isx86_64 ''
+      mkdir -p $out/windows
+      cp ${winHelper}/mbwin-x64.exe $out/windows/
+    ''
+  );
+
+  cli = craneLib.buildPackage (
+    common
+    // {
+      pname = "multiboot";
+      cargoArtifacts = hostDeps;
+      cargoExtraArgs = "-p mb-cli";
+      MB_EFI_DIR = efiAll;
+      doCheck = false;
+      meta.mainProgram = "multiboot";
+    }
+  );
+
+  # Statically linked CLI (musl): runs on any Linux and in the Flatpak.
+  cliStatic = craneLib.buildPackage (
+    common
+    // {
+      pname = "multiboot-static";
+      cargoExtraArgs = "-p mb-cli";
+      CARGO_BUILD_TARGET = "${pkgs.stdenv.hostPlatform.parsed.cpu.name}-unknown-linux-musl";
+      CARGO_BUILD_RUSTFLAGS = "-C target-feature=+crt-static";
+      MB_EFI_DIR = efiAll;
+      doCheck = false;
+      meta.mainProgram = "multiboot";
+    }
+  );
+
+  # Windows CLI (x86_64), cross-compiled with MinGW like the helper: one
+  # static .exe with everything embedded.
+  cliWindows = craneLib.buildPackage (
+    common
+    // {
+      pname = "multiboot-windows";
+      cargoArtifacts = null;
+      cargoExtraArgs = "-p mb-cli";
+      CARGO_BUILD_TARGET = "x86_64-pc-windows-gnu";
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = "${winCross.stdenv.cc}/bin/x86_64-w64-mingw32-gcc";
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS = "-L native=${winCross.windows.pthreads}/lib -C link-arg=-Wl,--no-insert-timestamp";
+      depsBuildBuild = [ winCross.stdenv.cc ];
+      MB_EFI_DIR = efiAll;
+      doCheck = false;
+      installPhaseCommand = ''
+        mkdir -p $out/bin
+        cp target/x86_64-pc-windows-gnu/release/multiboot.exe $out/bin/
+      '';
+    }
+  );
+
+  payload = mkEfi "mb-test-payload" "x86_64" "BOOTX64.EFI";
+
+  ovmf = pkgs.OVMF.fd;
+
+  sb = import ./secureboot.nix { inherit pkgs efiAll; };
+
+  testIsos = import ./test-isos.nix { inherit pkgs nixpkgs payload; };
+  mkVmTests =
+    tcg:
+    import ./vm-tests.nix {
+      inherit
+        pkgs
+        cli
+        ovmf
+        sb
+        tcg
+        ;
+      isos = testIsos // {
+        payloadSigned = testIsos.mkPayloadIso (sb.signTest "payload-signed" "${payload}/BOOTX64.EFI");
+      };
+    };
+  vmTests = mkVmTests false;
+in
+{
+  packages = {
+    default = cli;
+    inherit
+      cli
+      efiAll
+      payload
+      bios
+      ;
+    win-helper = winHelper;
+    cli-static = cliStatic;
+    cli-windows = cliWindows;
+    efi-x86_64 = efi.x86_64;
+    efi-aarch64 = efi.aarch64;
+    efi-ia32 = efi.i686;
+    test-iso-payload = testIsos.payload;
+    test-iso-bios-payload = testIsos.biosPayload;
+    test-disk-payload = testIsos.diskPayload;
+    inherit ovmf;
+    # Secure Boot: Microsoft-signed shim, the bundle signer, a test bundle
+    # (signed with the committed test key) and the firmware for SB runs.
+    inherit (sb) shim;
+    sign-bundle = sb.signBundle;
+    sb-test-bundle = sb.testBundle;
+    ovmf-sb = sb.ovmf;
+    ovmf-sb-vars-mok = sb.vars.mok;
+    # Tools for ci/real-iso/run.sh (boots real downloaded ISOs; not hermetic).
+    real-iso-tools = pkgs.buildEnv {
+      name = "real-iso-tools";
+      paths = with pkgs; [
+        qemu_kvm
+        (tesseract.override { enableLanguages = [ "eng" ]; })
+        tcpdump
+        socat
+        mtools
+        dosfstools
+        ntfs3g
+        gptfdisk
+        python3Packages.virt-firmware
+      ];
+    };
+  }
+  // lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 {
+    test-iso-nixos = testIsos.nixos;
+  };
+
+  checks = {
+    fmt = craneLib.cargoFmt { inherit src; };
+    clippy = craneLib.cargoClippy (
+      common
+      // {
+        pname = "multiboot-clippy";
+        cargoArtifacts = hostDeps;
+        cargoClippyExtraArgs = "--all-targets -- --deny warnings";
+      }
+    );
+    clippy-uefi = craneLib.cargoClippy (
+      common
+      // {
+        pname = "multiboot-clippy-uefi";
+        cargoArtifacts = null;
+        cargoExtraArgs = "-p mb-efi -p mb-test-payload --target x86_64-unknown-uefi";
+        cargoClippyExtraArgs = "-- --deny warnings";
+      }
+    );
+    clippy-bios = craneLib.cargoClippy (
+      common
+      // {
+        pname = "multiboot-clippy-bios";
+        cargoArtifacts = null;
+        cargoExtraArgs = "-p mb-bios --target x86_64-unknown-none";
+        cargoClippyExtraArgs = "-- --deny warnings";
+      }
+    );
+    tests = craneLib.cargoTest (
+      common
+      // {
+        pname = "multiboot-tests";
+        cargoArtifacts = hostDeps;
+      }
+    );
+    # Host tool output validated by independent tools.
+    oracles = pkgs.runCommand "multiboot-oracles" {
+      nativeBuildInputs = [
+        cli
+        pkgs.exfatprogs
+        pkgs.gptfdisk
+        pkgs.dosfstools
+        pkgs.mtools
+        pkgs.util-linux
+        pkgs.xorriso
+        pkgs.cdrkit
+        pkgs.e2fsprogs
+      ];
+    } (builtins.readFile ./oracles.sh);
+    inherit (efi) x86_64 aarch64 i686;
+    inherit bios;
+  }
+  // lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 (
+    vmTests
+    // {
+      # The Windows CLI under Wine, on image files: install, add an ISO, a
+      # disk image and an EFI application, list, explain, check; the Linux
+      # CLI must read the result the same way.
+      windows-cli =
+        pkgs.runCommand "multiboot-windows-cli"
+          {
+            nativeBuildInputs = [
+              pkgs.wine64
+              cli
+            ];
+          }
+          ''
+            export HOME=$PWD WINEPREFIX=$PWD/wine WINEDEBUG=-all
+            # Wine's own messages go to stderr: shown only on failure.
+            mb() { wine ${cliWindows}/bin/multiboot.exe "$@" 2>>stderr.log; }
+            trap 'echo "=== stderr (Wine and the tool):"; tail -n 30 stderr.log' ERR
+            set -euo pipefail
+            mb --version > version.txt
+            multiboot --version | diff - version.txt
+            truncate -s 1G stick.img
+            cp ${testIsos.payload} test.iso
+            cp ${testIsos.diskPayload} test.img
+            cp ${payload}/BOOTX64.EFI tool.efi
+            mb install 'Z:'"$(pwd | tr / '\\')"'\stick.img' --yes --seed 1
+            for f in test.iso test.img tool.efi; do
+              mb add stick.img "$f" --dest /isos
+            done
+            mb list stick.img | tee list-windows.txt
+            multiboot list stick.img | tee list-linux.txt
+            diff list-windows.txt list-linux.txt
+            grep -q 'disk image (GPT, 2 partitions)' list-linux.txt
+            grep -q 'EFI application (x64)' list-linux.txt
+            mb explain stick.img > explain.txt
+            grep -q 'medium:  Disk (512-byte blocks)' explain.txt
+            mb check stick.img > check.txt
+            grep -qx ok check.txt
+            multiboot check stick.img
+            # Without --seed (the OS random source), and persistence, which
+            # never takes one.
+            rm stick.img && truncate -s 1G stick.img
+            mb install stick.img --yes
+            mb add stick.img ${testIsos.payload} --dest /isos
+            mb check stick.img > check.txt
+            grep -qx ok check.txt
+            mkdir -p $out && cp list-*.txt $out/
+          '';
+    }
+  );
+
+  # The same boot tests without KVM (software CPU emulation), for machines
+  # without /dev/kvm: nix build .#tcg.vm-payload (ci/local.sh vm --tcg).
+  legacyPackages = lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 { tcg = mkVmTests true; };
+
+  # Boot a multiboot drive by hand: nix run .#qemu -- [OPTIONS] DISK.img
+  apps.qemu = {
+    type = "app";
+    program = toString (
+      pkgs.writeShellScript "multiboot-qemu" ''
+        set -eu
+        usage() {
+          echo "usage: nix run .#qemu -- [--bios | --secure-boot] [--target DISK.img] DISK.img [QEMU ARGS...]"
+          echo "  --bios         legacy BIOS (SeaBIOS) instead of UEFI (OVMF)"
+          echo "  --secure-boot  Secure Boot enforced, Microsoft keys and the test key (MOK) enrolled;"
+          echo "                 the drive needs the test-signed bundle (multiboot install --secure-boot"
+          echo "                 --efi-dir \$(nix build --print-out-paths .#sb-test-bundle))"
+          echo "  --target IMG   a second, internal (AHCI) disk, created empty (64 GiB, sparse) if missing:"
+          echo "                 somewhere to install an OS"
+          echo "The drive is an emulated USB stick; guest writes to it are kept."
+          exit 2
+        }
+        fw=uefi target=""
+        while [ $# -gt 0 ]; do
+          case $1 in
+            --bios) fw=bios ;;
+            --secure-boot) fw=sb ;;
+            --target) target=''${2:?--target needs a file}; shift ;;
+            -h | --help) usage ;;
+            *) break ;;
+          esac
+          shift
+        done
+        disk=''${1:-}
+        [ -n "$disk" ] || usage
+        shift
+        args=(-enable-kvm -cpu host -m 4096 -smp 2 -machine q35)
+        case $fw in
+          uefi) code=${ovmf}/FV/OVMF_CODE.fd vars=${ovmf}/FV/OVMF_VARS.fd ;;
+          sb)
+            code=${sb.ovmf}/FV/OVMF_CODE.fd vars=${sb.vars.mok}
+            args=(-enable-kvm -cpu host -m 4096 -smp 2 -machine q35,smm=on
+              -global driver=cfi.pflash01,property=secure,value=on) ;;
+        esac
+        if [ "$fw" != bios ]; then
+          v=$(mktemp); trap 'rm -f "$v"' EXIT
+          cp "$vars" "$v"; chmod +w "$v"
+          args+=(-drive "if=pflash,format=raw,unit=0,readonly=on,file=$code"
+            -drive "if=pflash,format=raw,unit=1,file=$v")
+        fi
+        args+=(-device qemu-xhci -drive "if=none,id=stick,format=raw,file=$disk"
+          -device usb-storage,drive=stick,removable=on)
+        if [ -n "$target" ]; then
+          [ -e "$target" ] || ${pkgs.coreutils}/bin/truncate -s 64G "$target"
+          args+=(-drive "if=none,id=target,format=raw,file=$target" -device ide-hd,bus=ide.0,drive=target)
+        fi
+        ${pkgs.qemu_kvm}/bin/qemu-system-x86_64 "''${args[@]}" "$@"
+      ''
+    );
+  };
+
+  devShell = craneLib.devShell {
+    packages = with pkgs; [
+      qemu_kvm
+      OVMF.fd
+      xorriso
+      mtools
+      dosfstools
+      exfatprogs
+      gptfdisk
+      cargo-nextest
+      cargo-deny
+      diffoscope
+      nixfmt-rfc-style
+    ];
+    OVMF_DIR = "${ovmf}/FV";
+  };
+}

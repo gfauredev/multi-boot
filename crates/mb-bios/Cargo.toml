@@ -1,0 +1,27 @@
+[package]
+name = "mb-bios"
+description = "Legacy BIOS boot loader: boots ISO images (El Torito) from the exFAT data partition"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mb-bios"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+mb-blockdev.workspace = true
+mb-gpt.workspace = true
+mb-exfat.workspace = true
+mb-fs.workspace = true
+mb-iso.workspace = true
+mb-config.workspace = true
+mb-image.workspace = true
+mb-journal.workspace = true
+log.workspace = true
+linked_list_allocator.workspace = true
+
+[lints]
+workspace = true

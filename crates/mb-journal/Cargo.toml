@@ -1,0 +1,15 @@
+[package]
+name = "mb-journal"
+description = "Persistent boot log: a ring buffer in a preallocated file of the data partition (no_std)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mb-blockdev.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

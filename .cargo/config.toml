@@ -1,0 +1,10 @@
+# Reproducible PE/COFF: no link timestamp in UEFI binaries.
+[target.x86_64-unknown-uefi]
+rustflags = ["-C", "link-arg=/Brepro"]
+[target.aarch64-unknown-uefi]
+rustflags = ["-C", "link-arg=/Brepro"]
+[target.i686-unknown-uefi]
+rustflags = ["-C", "link-arg=/Brepro"]
+# BIOS loader: fixed addresses below 1 MiB (see crates/mb-bios/link.ld).
+[target.x86_64-unknown-none]
+rustflags = ["-C", "relocation-model=static"]

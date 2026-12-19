@@ -1,0 +1,345 @@
+name: release
+
+# A GitHub release, for every push to main and on demand, with:
+# - Linux: the static binary and the Flatpak bundle;
+# - Windows: multiboot.exe (x86_64, cross-built with Nix), tested on a
+#   Windows runner on an image file and on a VHD attached as a physical
+#   drive;
+# - macOS: a universal binary (Apple silicon and Intel), built and tested
+#   on a macOS runner on an image file and on an attached raw disk image;
+# - the Secure Boot bundle when signed, and SHA256SUMS.
+# On other branches, a push changing the packaging runs everything as a dry
+# run: every build and test, then a draft release created, checked and
+# deleted again.
+#
+# Secure Boot signing uses the repository secrets MB_SB_KEY (PEM private
+# key) and MB_SB_CERT (PEM certificate); without them, the release has no
+# Secure Boot bundle (`multiboot install --secure-boot` then needs one from
+# `nix run .#sign-bundle`).
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+      version: ${{ steps.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Mode
+        id: mode
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || [ "$GITHUB_REF" = refs/heads/main ]; then
+            echo "mode=publish" >> "$GITHUB_OUTPUT"
+          elif git diff --name-only "$BEFORE" HEAD 2>/dev/null | grep -qE '^(packaging/|\.github/workflows/release\.yml|nix/|crates/mb-cli/|crates/mb-blockdev/)' ||
+               ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            echo "mode=dry-run" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=skip" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: cachix/install-nix-action@v31
+        if: steps.mode.outputs.mode != 'skip'
+      - name: Build (Nix)
+        id: build
+        if: steps.mode.outputs.mode != 'skip'
+        run: |
+          mkdir -p packaging/flatpak/dist/bin assets payloads testdata
+          cli=$(nix build --no-link --print-out-paths .#cli-static)
+          install -m755 "$cli/bin/multiboot" packaging/flatpak/dist/bin/multiboot
+          version=$(packaging/flatpak/dist/bin/multiboot --version | cut -d' ' -f2)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          install -m755 "$cli/bin/multiboot" "assets/multiboot-$version-x86_64-linux"
+          win=$(nix build --no-link --print-out-paths .#cli-windows)
+          install -m644 "$win/bin/multiboot.exe" "assets/multiboot-$version-x86_64-windows.exe"
+          # What the macOS build embeds, and test images for the other OSes.
+          cp -r "$(nix build --no-link --print-out-paths .#efiAll)"/. payloads/
+          cp "$(nix build --no-link --print-out-paths .#test-iso-payload)" testdata/test.iso
+          cp "$(nix build --no-link --print-out-paths .#test-disk-payload)" testdata/test.img
+          cp "$(nix build --no-link --print-out-paths .#payload)/BOOTX64.EFI" testdata/tool.efi
+          chmod -R u+w payloads testdata
+      - name: Test the Windows build (Wine)
+        if: steps.mode.outputs.mode != 'skip'
+        run: nix build -L --no-link .#checks.x86_64-linux.windows-cli
+      - uses: actions/upload-artifact@v4
+        if: steps.mode.outputs.mode != 'skip'
+        with:
+          name: payloads
+          path: payloads
+      - uses: actions/upload-artifact@v4
+        if: steps.mode.outputs.mode != 'skip'
+        with:
+          name: testdata
+          path: testdata
+      - name: Sign the Secure Boot bundle
+        if: steps.mode.outputs.mode != 'skip'
+        env:
+          MB_SB_KEY: ${{ secrets.MB_SB_KEY }}
+          MB_SB_CERT: ${{ secrets.MB_SB_CERT }}
+          MODE: ${{ steps.mode.outputs.mode }}
+        run: |
+          keys=$(mktemp -d)
+          trap 'rm -rf "$keys"' EXIT
+          chmod 700 "$keys"
+          if [ "$MODE" = publish ] && [ -n "$MB_SB_KEY" ] && [ -n "$MB_SB_CERT" ]; then
+            (
+              umask 077
+              printf '%s\n' "$MB_SB_KEY" > "$keys/key.pem"
+              printf '%s\n' "$MB_SB_CERT" > "$keys/cert.pem"
+            )
+          elif [ "$MODE" = dry-run ]; then
+            # Always use the public test key on dry-run branches so production
+            # signing keys are never exposed to non-main branches or artifacts.
+            cp nix/secureboot/test-key.pem "$keys/key.pem"
+            cp nix/secureboot/test-cert.pem "$keys/cert.pem"
+          else
+            echo "::notice title=Secure Boot::no MB_SB_KEY/MB_SB_CERT secrets: release without a Secure Boot bundle"
+            exit 0
+          fi
+          nix run .#sign-bundle -- "$keys/key.pem" "$keys/cert.pem" packaging/flatpak/dist/share/multiboot/secure-boot
+          (cd packaging/flatpak/dist/share/multiboot && zip -qr "$GITHUB_WORKSPACE/assets/multiboot-$VERSION-secure-boot.zip" secure-boot)
+      - name: Build the Flatpak
+        if: steps.mode.outputs.mode != 'skip'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          cd packaging/flatpak
+          flatpak-builder --user --install-deps-from=flathub --force-clean --repo=repo build io.github.gfauredev.multiboot.yml
+          flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+            repo "$GITHUB_WORKSPACE/assets/multiboot-$VERSION-x86_64.flatpak" io.github.gfauredev.multiboot
+      - name: Test the Flatpak
+        if: steps.mode.outputs.mode != 'skip'
+        run: |
+          set -x
+          flatpak install --user -y --noninteractive "assets/multiboot-$VERSION-x86_64.flatpak"
+          run() { flatpak run io.github.gfauredev.multiboot "$@"; }
+          run --version | grep -qx "multiboot $VERSION"
+          img=$(mktemp -d "$HOME/mbtest.XXXX")/t.img
+          truncate -s 1G "$img"
+          run install "$img" --yes --seed 1
+          printf 'not an iso' > "$(dirname "$img")/note.txt"
+          run put "$img" "$(dirname "$img")/note.txt" /note.txt
+          run cat "$img" /note.txt | grep -x 'not an iso' > /dev/null
+          run check "$img"
+          run logs "$img" | grep '(host: put)' > /dev/null
+          if [ -d packaging/flatpak/dist/share/multiboot/secure-boot ]; then
+            run install "$img" --yes --seed 1 --secure-boot
+            run check "$img"
+          fi
+          flatpak uninstall --user -y --noninteractive io.github.gfauredev.multiboot
+      - uses: actions/upload-artifact@v4
+        if: steps.mode.outputs.mode != 'skip'
+        with:
+          name: assets-linux
+          path: assets
+
+  macos:
+    needs: linux
+    if: needs.linux.outputs.mode != 'skip'
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.linux.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: payloads
+          path: payloads
+      - uses: actions/download-artifact@v4
+        with:
+          name: testdata
+          path: testdata
+      - name: Build (universal binary)
+        run: |
+          set -euxo pipefail
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          export MB_EFI_DIR=$PWD/payloads
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked -p mb-cli --target $t
+          done
+          mkdir -p assets
+          lipo -create -output "assets/multiboot-$VERSION-macos" \
+            target/aarch64-apple-darwin/release/multiboot target/x86_64-apple-darwin/release/multiboot
+          lipo -info "assets/multiboot-$VERSION-macos"
+          cargo test --locked -p mb-cli -p mb-blockdev
+      - name: Test on an image file
+        run: |
+          set -euxo pipefail
+          mb=$PWD/assets/multiboot-$VERSION-macos
+          $mb --version | grep -qx "multiboot $VERSION"
+          cd "$RUNNER_TEMP"
+          mkfile -n 1g stick.img
+          $mb install stick.img --yes --seed 1
+          for f in test.iso test.img tool.efi; do $mb add stick.img "$GITHUB_WORKSPACE/testdata/$f" --dest /isos; done
+          $mb list stick.img | tee list.txt
+          grep -q 'disk image (GPT' list.txt
+          grep -q 'EFI application (x64)' list.txt
+          $mb explain stick.img
+          $mb check stick.img
+      - name: Test on a disk (/dev/diskN)
+        run: |
+          set -euxo pipefail
+          mb=$PWD/assets/multiboot-$VERSION-macos
+          cd "$RUNNER_TEMP"
+          mkfile -n 1g disk.img
+          dev=$(hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount disk.img | awk 'NR==1 {print $1}')
+          echo "attached as $dev"
+          trap 'hdiutil detach "$dev" -force || true' EXIT
+          sudo $mb install "$dev" --yes --seed 1
+          # macOS may mount the new volumes: add unmounts them first.
+          sleep 3
+          sudo $mb add "$dev" "$GITHUB_WORKSPACE/testdata/tool.efi" --dest /isos
+          sudo $mb list "$dev" | grep '/isos/tool.efi' > /dev/null
+          sudo $mb check "$dev"
+          diskutil list "$dev"
+          # The system disk is refused.
+          root=$(diskutil info / | awk -F: '/Part of Whole/ {gsub(/ /, "", $2); print "/dev/" $2}')
+          if sudo $mb install "$root" --yes 2>err.txt; then exit 1; fi
+          grep -q 'holds the running system' err.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: assets-macos
+          path: assets
+
+  windows:
+    needs: linux
+    if: needs.linux.outputs.mode != 'skip'
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.linux.outputs.version }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: assets-linux
+          path: assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: testdata
+          path: testdata
+      - name: Test on an image file
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $mb = (Resolve-Path "assets/multiboot-$env:VERSION-x86_64-windows.exe").Path
+          if ((& $mb --version) -ne "multiboot $env:VERSION") { throw 'version' }
+          $img = "$env:RUNNER_TEMP\stick.img"
+          fsutil file createnew $img 1073741824
+          & $mb install $img --yes --seed 1
+          foreach ($f in 'test.iso', 'test.img', 'tool.efi') { & $mb add $img "testdata\$f" --dest /isos }
+          $list = & $mb list $img | Out-String
+          Write-Output $list
+          if ($list -notmatch 'disk image \(GPT') { throw 'img missing' }
+          if ($list -notmatch 'EFI application \(x64\)') { throw 'efi missing' }
+          & $mb explain $img
+          & $mb check $img
+      - name: Test on a disk (\\.\PhysicalDriveN)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $mb = (Resolve-Path "assets/multiboot-$env:VERSION-x86_64-windows.exe").Path
+          $vhd = "$env:RUNNER_TEMP\disk.vhdx"
+          "create vdisk file=`"$vhd`" maximum=1024 type=expandable`nattach vdisk" | Out-File -Encoding ascii "$env:RUNNER_TEMP\dp.txt"
+          diskpart /s "$env:RUNNER_TEMP\dp.txt"
+          $n = (Get-DiskImage -ImagePath $vhd | Get-Disk).Number
+          $disk = "\\.\PhysicalDrive$n"
+          Write-Output "attached as $disk"
+          & $mb install $disk --yes --seed 1
+          Start-Sleep 3
+          Get-Partition -DiskNumber $n | Format-Table
+          # Windows mounts the new data partition: add locks and dismounts it.
+          & $mb add $disk testdata\tool.efi --dest /isos
+          $list = & $mb list $disk | Out-String
+          Write-Output $list
+          if ($list -notmatch '/isos/tool.efi') { throw 'tool.efi missing' }
+          & $mb check $disk
+          # The system disk is refused.
+          $sys = (Get-Partition -DriveLetter ($env:SystemDrive.TrimEnd(':'))).DiskNumber
+          $PSNativeCommandUseErrorActionPreference = $false
+          $err = & $mb install "\\.\PhysicalDrive$sys" --yes 2>&1 | Out-String
+          if ($LASTEXITCODE -eq 0 -or $err -notmatch 'running system') { throw "system disk not refused: $err" }
+          Dismount-DiskImage -ImagePath $vhd
+
+  publish:
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.linux.outputs.version }}
+      MODE: ${{ needs.linux.outputs.mode }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: assets-*
+          path: assets
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cd assets
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS SHA256SUMS
+          cat SHA256SUMS
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=$(echo "$GITHUB_SHA" | cut -c1-8)
+          if [ "$MODE" = publish ]; then
+            tag="v$VERSION-build.${{ github.run_number }}"
+          else
+            tag="dry-run-${{ github.run_id }}"
+          fi
+          notes="multiboot $VERSION, commit $sha.
+
+          - Linux: \`multiboot-$VERSION-x86_64-linux\` (static), or the Flatpak: \`flatpak install --user multiboot-$VERSION-x86_64.flatpak\`, then \`flatpak run io.github.gfauredev.multiboot --help\`.
+          - Windows: \`multiboot-$VERSION-x86_64-windows.exe\`, from an administrator terminal; disks are \`\\\\.\\PhysicalDriveN\` (\`Get-Disk\`).
+          - macOS (Apple silicon and Intel): \`multiboot-$VERSION-macos\`, with \`sudo\`; disks are \`/dev/diskN\` (\`diskutil list\`). Downloaded with a browser, first run \`xattr -d com.apple.quarantine multiboot-$VERSION-macos\`.
+
+          See the README for usage and Secure Boot."
+          id=""
+          published=0
+          cleanup() {
+            if [ -n "$id" ] && [ "$published" = 0 ]; then
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" || true
+            fi
+          }
+          trap cleanup EXIT
+          # Always create as a draft first so failed uploads or dry runs never
+          # leave a partial public release behind.
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -X POST \
+            -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" -f name="multiboot $VERSION (build ${{ github.run_number }})" \
+            -f body="$notes" -F draft=true -F prerelease=true --jq .id)
+          upload=$(gh api "repos/$GITHUB_REPOSITORY/releases/$id" --jq .upload_url | sed 's/{.*//')
+          for f in assets/*; do
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | \
+              curl -fsS -K - -X POST -H "Content-Type: application/octet-stream" \
+                --data-binary @"$f" "$upload?name=$(basename "$f")" > /dev/null
+          done
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets" --jq '.[] | "\(.name) \(.size)"' | tee uploaded.txt
+          [ "$(wc -l < uploaded.txt)" -eq "$(find assets -type f | wc -l)" ]
+          if [ "$MODE" = dry-run ]; then
+            echo "::notice title=release dry run::built and tested on Linux, macOS and Windows; draft release with $(wc -l < uploaded.txt) assets created and deleted"
+          else
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false > /dev/null
+            published=1
+            echo "::notice title=released::$tag"
+          fi

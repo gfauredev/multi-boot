@@ -1,0 +1,31 @@
+# Flatpak of the multiboot command-line tool. The program itself is built
+# reproducibly by Nix (`nix build .#cli-static`, a static binary embedding
+# the UEFI apps); .github/workflows/release.yml puts it, and the Secure Boot
+# bundle when the release is signed, in ./dist before running flatpak-builder.
+#
+#   flatpak run io.github.gfauredev.multiboot install /dev/sdX
+#
+# Device nodes are opened directly when allowed, otherwise through UDisks2
+# (polkit asks for authorization).
+id: io.github.gfauredev.multiboot
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+command: multiboot
+finish-args:
+  - --device=all
+  - --system-talk-name=org.freedesktop.UDisks2
+  # ISOs and drive images anywhere, removable media under /run/media.
+  - --filesystem=host
+modules:
+  - name: multiboot
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 bin/multiboot /app/bin/multiboot
+      - if [ -d share/multiboot/secure-boot ]; then mkdir -p /app/share/multiboot && cp -r share/multiboot/secure-boot /app/share/multiboot/ && chmod -R a+rX /app/share/multiboot/secure-boot; fi
+      - install -Dm644 io.github.gfauredev.multiboot.metainfo.xml /app/share/metainfo/io.github.gfauredev.multiboot.metainfo.xml
+    sources:
+      - type: dir
+        path: dist
+      - type: file
+        path: io.github.gfauredev.multiboot.metainfo.xml

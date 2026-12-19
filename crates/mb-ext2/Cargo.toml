@@ -1,0 +1,15 @@
+[package]
+name = "mb-ext2"
+description = "Formats ext2 file systems (persistence volumes for live Linux images; no_std)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mb-blockdev.workspace = true
+
+[dev-dependencies]
+mb-blockdev = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "mb-test-payload"
+description = "Test EFI payload placed in test ISOs: reports what it sees, then powers off"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "mb-test-payload"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+uefi = { workspace = true, features = ["alloc", "global_allocator"] }
+
+[lints]
+workspace = true

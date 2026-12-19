@@ -1,0 +1,66 @@
+name: ci
+
+on:
+  push:
+    paths-ignore: ['**.md', 'docs/**', 'ci/real-iso/**', '.github/workflows/real-isos.yml']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build, lint, unit tests, oracles
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+      - name: Build and check
+        run: |
+          ci/run.sh build nix build -L --keep-going --no-link \
+            .#cli .#efiAll .#test-iso-payload .#test-iso-bios-payload \
+            .#checks.x86_64-linux.fmt \
+            .#checks.x86_64-linux.clippy \
+            .#checks.x86_64-linux.clippy-uefi \
+            .#checks.x86_64-linux.clippy-bios \
+            .#checks.x86_64-linux.tests \
+            .#checks.x86_64-linux.oracles
+      - name: Reproducibility
+        run: ci/run.sh reproducibility nix build -L --no-link --rebuild .#efiAll .#cli
+
+  vm:
+    name: boot tests (QEMU/KVM + OVMF)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        test:
+          [vm-payload, vm-nixos-direct, vm-nixos-window, vm-nixos-ramdisk, vm-sb-payload, vm-sb-unsigned, vm-sb-not-enrolled, vm-mbr-payload, vm-mbr-nixos-window, vm-bios-payload, vm-bios-mbr-payload, vm-bios-nixos-window, vm-windows-answer, vm-bios-windows-answer, vm-fat32-nixos-window, vm-bios-fat32-mbr-payload, vm-fat32-windows-answer, vm-img-payload, vm-bios-img-payload, vm-efi-payload, vm-ignore, vm-nondestructive, vm-bios-nondestructive, vm-persistence, vm-bios-persistence]
+    steps:
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm || { echo "::error title=KVM::/dev/kvm is not available on this runner"; exit 1; }
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+      - name: ${{ matrix.test }}
+        run: ci/run.sh ${{ matrix.test }} nix build -L .#checks.x86_64-linux.${{ matrix.test }}
+      - name: Report serial console
+        if: always()
+        run: ci/report-vm.sh

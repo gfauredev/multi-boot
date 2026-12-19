@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="console-application">
+  <id>io.github.gfauredev.multiboot</id>
+  <name>multiboot</name>
+  <summary>Boot any ISO image from one USB drive, as if booted directly</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <description>
+    <p>
+      multiboot prepares a drive (GPT, an EFI system partition and an exFAT
+      data partition) from which any copied ISO image boots through UEFI,
+      as if it had been written to the drive on its own. Secure Boot is
+      supported through a Microsoft-signed shim.
+    </p>
+  </description>
+  <developer id="io.github.gfauredev">
+    <name>gfauredev</name>
+  </developer>
+  <url type="homepage">https://github.com/gfauredev/multiboot</url>
+  <url type="bugtracker">https://github.com/gfauredev/multiboot/issues</url>
+  <provides>
+    <binary>multiboot</binary>
+  </provides>
+  <categories>
+    <category>System</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+</component>

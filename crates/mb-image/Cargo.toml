@@ -1,0 +1,22 @@
+[package]
+name = "mb-image"
+description = "Image facts and boot planning: the pure decision core (no_std)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mb-config.workspace = true
+mb-iso.workspace = true
+mb-exfat.workspace = true
+mb-fs.workspace = true
+mb-blockdev.workspace = true
+mb-gpt.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+mb-fat.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

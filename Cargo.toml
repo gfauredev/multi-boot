@@ -1,0 +1,84 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/mb-blockdev",
+    "crates/mb-gpt",
+    "crates/mb-exfat",
+    "crates/mb-fat",
+    "crates/mb-fs",
+    "crates/mb-iso",
+    "crates/mb-config",
+    "crates/mb-image",
+    "crates/mb-journal",
+    "crates/mb-ext2",
+    "crates/mb-cli",
+    "crates/mb-efi",
+    "crates/mb-bios",
+    "crates/mb-winhelper",
+    "tests/payload",
+]
+# UEFI and BIOS (bare-metal) crates are excluded from host builds/tests.
+default-members = [
+    "crates/mb-blockdev",
+    "crates/mb-gpt",
+    "crates/mb-exfat",
+    "crates/mb-fat",
+    "crates/mb-fs",
+    "crates/mb-iso",
+    "crates/mb-config",
+    "crates/mb-image",
+    "crates/mb-journal",
+    "crates/mb-ext2",
+    "crates/mb-cli",
+    "crates/mb-winhelper",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/gfauredev/multiboot"
+rust-version = "1.97"
+
+[workspace.dependencies]
+mb-blockdev = { path = "crates/mb-blockdev" }
+mb-gpt = { path = "crates/mb-gpt" }
+mb-exfat = { path = "crates/mb-exfat" }
+mb-fat = { path = "crates/mb-fat" }
+mb-fs = { path = "crates/mb-fs" }
+mb-iso = { path = "crates/mb-iso" }
+mb-config = { path = "crates/mb-config" }
+mb-image = { path = "crates/mb-image" }
+mb-journal = { path = "crates/mb-journal" }
+mb-ext2 = { path = "crates/mb-ext2" }
+crc32fast = { version = "1.5", default-features = false }
+serde = { version = "1.0", default-features = false, features = ["derive", "alloc"] }
+serde_json = { version = "1.0", default-features = false, features = ["alloc"] }
+log = "0.4"
+uefi = { version = "0.42", default-features = false }
+uefi-raw = "0.18"
+clap = { version = "4.6", features = ["derive"] }
+anyhow = "1.0"
+getrandom = "0.4"
+rustix = { version = "1.1", features = ["fs"] }
+proptest = "1.12"
+linked_list_allocator = { version = "0.10", default-features = false }
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+# A panic beats a silently wrong size, cluster, or disk offset.
+overflow-checks = true
+
+[profile.dev]
+panic = "abort"

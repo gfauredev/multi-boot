@@ -1,0 +1,342 @@
+#!/usr/bin/env bash
+# Runs this repository's tests on your own machine: the same builds, boot
+# tests and real-ISO runs as CI (.github/workflows/), with results kept in
+# one directory. See docs/TESTING.md.
+#
+# Usage: ci/local.sh COMMAND [ARGS]    (ci/local.sh help for the list)
+set -euo pipefail
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+dir=${MB_TEST_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/multiboot-tests}
+sys=x86_64-linux
+workflow=$repo/.github/workflows/real-isos.yml
+
+if [ -t 1 ]; then
+  bold=$'\e[1m' red=$'\e[31m' green=$'\e[32m' yellow=$'\e[33m' off=$'\e[0m'
+else
+  bold="" red="" green="" yellow="" off=""
+fi
+say() { printf '%s\n' "${bold}== $*${off}"; }
+ok() { printf '  %sok%s    %s\n' "$green" "$off" "$*"; }
+warn() { printf '  %swarn%s  %s\n' "$yellow" "$off" "$*"; }
+bad() { printf '  %sFAIL%s  %s\n' "$red" "$off" "$*"; }
+die() { printf '%s\n' "${red}error:${off} $*" >&2; exit 2; }
+
+usage() {
+  cat <<EOF
+Usage: ci/local.sh COMMAND [ARGS]
+
+  doctor             check this machine (KVM, Nix, disk space, sudo)
+  list               list the boot tests and real-ISO jobs
+  check              build everything, lint, unit tests, oracles (CI's build job)
+  vm [TEST...]       QEMU/KVM boot tests (default: all); --again reruns passed ones;
+                     --tcg emulates the CPU in software (no /dev/kvm needed, 10-50x slower)
+  iso NAME [EXP]     boot one real ISO (EXP: bios, secure-boot, ...); options:
+                       --iso FILE       use this ISO instead of downloading
+                       --kind K         linux | windows (for --iso outside the catalogue)
+                       --view gtk|vnc   show the VM while it runs
+                       --interactive    you drive the VM (no key presses, no time limit)
+                       --limit SECONDS  stop after this long
+                       --refresh        download the ISO again
+  isos [SET...]      run several real-ISO jobs one after the other; SET: all (default),
+                     linux, windows, bios, secure-boot, uefi, or job names (win10-bios)
+  ci                 check, then vm (everything CI runs on each push)
+  results            summarize the latest results
+  pack               archive the results (logs, screenshots) into one .tar.gz to share
+  help               this text
+
+Results go to $dir (MB_TEST_DIR overrides).
+EOF
+}
+
+# --- helpers ---------------------------------------------------------------
+
+vm_tests() {
+  nix eval --json "$repo#checks.$sys" --apply builtins.attrNames 2>/dev/null |
+    tr -d '[]"' | tr ',' '\n' | grep '^vm-'
+}
+
+# Real-ISO jobs from the CI matrix, one "NAME EXPERIMENT" per line (the
+# plain UEFI job has experiment "uefi" here).
+iso_jobs() {
+  sed -n 's/^ *iso: \[\(.*\)\]$/\1/p' "$workflow" | tr -d ' ' | tr ',' '\n' | sed 's/$/ uefi/'
+  sed -n 's/^ *- {iso: \([^,]*\), experiment: \([^}]*\)}.*/\1 \2/p' "$workflow"
+}
+
+need_kvm() {
+  [ -r /dev/kvm ] && [ -w /dev/kvm ] ||
+    die "/dev/kvm is missing or not accessible to you (see ci/local.sh doctor)"
+}
+
+# Windows jobs read the target disk through a loop device at the end (hours
+# later): ask for the password now and keep sudo's timestamp fresh.
+sudo_keepalive() {
+  [ "$(id -u)" != 0 ] || return 0
+  [ -z "${keepalive:-}" ] || return 0
+  echo "Windows runs need sudo at the end (losetup, to read the target disk):"
+  sudo -v || die "sudo failed"
+  (while kill -0 $$ 2>/dev/null; do sudo -n -v 2>/dev/null; sleep 60; done) &
+  keepalive=$!
+}
+
+cleanup() { [ -z "${keepalive:-}" ] || kill "$keepalive" 2>/dev/null || true; }
+trap cleanup EXIT
+
+# --- commands --------------------------------------------------------------
+
+cmd_doctor() {
+  local fail=0 features avail mem
+  say "machine"
+  if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
+    ok "x86_64 Linux"
+  else
+    bad "x86_64 Linux needed (this is $(uname -s) $(uname -m))"; fail=1
+  fi
+  if [ ! -e /dev/kvm ]; then
+    bad "/dev/kvm missing: enable virtualization (VT-x/AMD-V) in the firmware setup, load kvm_intel or kvm_amd"; fail=1
+  elif [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+    ok "/dev/kvm usable"
+  else
+    bad "/dev/kvm not accessible: sudo usermod -aG kvm $USER, then log in again"; fail=1
+  fi
+  mem=$(awk '/MemTotal/ { print int($2 / 1048576) }' /proc/meminfo)
+  if [ "$mem" -ge 8 ]; then ok "${mem} GiB RAM"; else warn "${mem} GiB RAM: real-ISO VMs take 4 GiB"; fi
+  ok "$(nproc) CPUs (real-ISO VMs use all of them)"
+
+  say "Nix"
+  if ! command -v nix >/dev/null; then
+    bad "nix not found: https://nixos.org/download"; fail=1
+  else
+    ok "$(nix --version)"
+    if nix eval --expr 1 >/dev/null 2>&1 && nix flake metadata "$repo" >/dev/null 2>&1; then
+      ok "flakes enabled"
+    else
+      bad "flakes disabled: add 'experimental-features = nix-command flakes' to nix.conf"; fail=1
+    fi
+    features=$(nix config show system-features 2>/dev/null || nix show-config 2>/dev/null | sed -n 's/^system-features = //p')
+    for f in kvm nixos-test; do
+      if [[ " $features " == *" $f "* ]]; then
+        ok "system feature $f"
+      else
+        bad "system feature $f missing (boot tests need it): add 'system-features = nixos-test benchmark big-parallel kvm' to /etc/nix/nix.conf, restart nix-daemon"
+        fail=1
+      fi
+    done
+  fi
+
+  say "tools"
+  for t in curl tar; do
+    if command -v $t >/dev/null; then ok "$t"; else bad "$t not found"; fail=1; fi
+  done
+  if [ "$(id -u)" = 0 ]; then
+    ok "root (Windows runs read the target disk directly)"
+  elif command -v sudo >/dev/null; then
+    ok "sudo (Windows runs ask for it once, at the start)"
+  else
+    warn "no sudo: Windows runs cannot check the target disk at the end"
+  fi
+  if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    ok "display (--view gtk, --interactive)"
+  else
+    warn "no display: use --view vnc to watch a VM"
+  fi
+
+  say "space in $dir"
+  mkdir -p "$dir"
+  avail=$(df -Pk "$dir" | awk 'NR == 2 { print int($4 / 1048576) }')
+  if [ "$avail" -ge 60 ]; then
+    ok "${avail} GiB free"
+  elif [ "$avail" -ge 25 ]; then
+    warn "${avail} GiB free: enough for Linux ISOs; a Windows run needs ~40 GiB (ISO, stick, target)"
+  else
+    warn "${avail} GiB free: real-ISO runs need 10-40 GiB each (MB_TEST_DIR elsewhere?)"
+  fi
+  return $fail
+}
+
+cmd_list() {
+  say "boot tests (ci/local.sh vm TEST...; nix/vm-tests.nix)"
+  vm_tests | sed 's/^/  /'
+  say "real-ISO jobs (ci/local.sh iso NAME [EXPERIMENT]; .github/workflows/real-isos.yml)"
+  iso_jobs | awk '{ printf "  %-20s %s\n", $1, $2 }'
+  echo "  (the experiment gap-window, and any NAME with --iso FILE --kind K, also work)"
+}
+
+cmd_check() {
+  local attrs=() t
+  for t in $(nix eval --json "$repo#checks.$sys" --apply builtins.attrNames | tr -d '[]"' | tr ',' ' '); do
+    [[ $t == vm-* ]] || attrs+=("$repo#checks.$sys.$t")
+  done
+  say "build, lint, unit tests, oracles"
+  nix build -L --keep-going --no-link "$repo#cli" "$repo#efiAll" "$repo#test-iso-payload" \
+    "$repo#test-iso-bios-payload" "${attrs[@]}"
+  say "reproducibility (rebuild and compare)"
+  nix build -L --no-link --rebuild "$repo#efiAll" "$repo#cli"
+  say "check passed"
+}
+
+cmd_vm() {
+  local again="" tests=() t link logf rc pass=0 failed=() set="checks.$sys" tag=""
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --again) again=1 ;;
+      --tcg) set="legacyPackages.$sys.tcg" tag="-tcg" ;;
+      -*) die "vm: unknown option $1" ;;
+      *) tests+=("${1#checks."$sys".}") ;;
+    esac
+    shift
+  done
+  [ -n "$tag" ] || need_kvm
+  [ ${#tests[@]} -gt 0 ] || mapfile -t tests < <(vm_tests)
+  mkdir -p "$dir/vm" "$dir/logs"
+  for t in "${tests[@]}"; do
+    [[ $t == vm-* ]] || t=vm-$t
+    link=$dir/vm/$t$tag logf=$dir/logs/$t$tag.log
+    if [ -n "$again" ] && [ -L "$link" ]; then
+      # Nix keeps a passed test's result; delete it to boot again.
+      local p
+      p=$(readlink -f "$link")
+      rm "$link"
+      nix store delete "$p" >/dev/null 2>&1 ||
+        warn "$t: could not delete $p (another GC root, e.g. ./result?): its cached result stays"
+    fi
+    say "$t"
+    set +e
+    nix build -L --out-link "$link" "$repo#$set.$t" 2>&1 | tee "$logf"
+    rc=${PIPESTATUS[0]}
+    set -e
+    if [ "$rc" = 0 ]; then
+      pass=$((pass + 1))
+      ok "$t (serial console: $link/serial.log)"
+    else
+      failed+=("$t")
+      bad "$t (log: $logf)"
+    fi
+  done
+  say "boot tests: $pass passed, ${#failed[@]} failed${failed:+: ${failed[*]}}"
+  [ ${#failed[@]} = 0 ]
+}
+
+run_iso() { # NAME EXPERIMENT [run.sh environment...]
+  local name=$1 exp=$2 job logf rc
+  shift 2
+  [ "$exp" != uefi ] || exp=""
+  job=$name${exp:+-$exp}
+  mkdir -p "$dir/real-iso" "$dir/logs"
+  logf=$dir/logs/real-$job.log
+  say "real ISO $job (log: $logf)"
+  set +e
+  env WORK="$dir/real-iso" ISO_CACHE="$dir/isos" "$@" \
+    "$repo/ci/real-iso/run.sh" "$name" ${exp:+"$exp"} 2>&1 | tee "$logf"
+  rc=${PIPESTATUS[0]}
+  set -e
+  echo "  results: $dir/real-iso/$job/out (summary.txt, screenshots in shots/)"
+  return "$rc"
+}
+
+is_windows() { # NAME [KIND]
+  [ "${2:-}" = windows ] || { [ -z "${2:-}" ] && [[ $1 == win* ]]; }
+}
+
+cmd_iso() {
+  local name="" exp="" envs=() kind="" refresh=""
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --iso) envs+=("ISO_FILE=$(realpath "${2:?--iso needs a file}")"); shift ;;
+      --kind) kind=${2:?--kind needs linux or windows}; envs+=("KIND=$kind"); shift ;;
+      --view) envs+=("VIEW=${2:?--view needs gtk or vnc}"); shift ;;
+      --interactive) envs+=(INTERACTIVE=1) ;;
+      --limit) envs+=("LIMIT=${2:?--limit needs seconds}"); shift ;;
+      --refresh) refresh=1 ;;
+      -*) die "iso: unknown option $1" ;;
+      *) if [ -z "$name" ]; then name=$1; elif [ -z "$exp" ]; then exp=$1; else die "iso: too many arguments"; fi ;;
+    esac
+    shift
+  done
+  [ -n "$name" ] || die "iso: which ISO? (ci/local.sh list)"
+  need_kvm
+  [ -z "$refresh" ] || rm -f "$dir/isos/$name.iso" "$dir/isos/$name.iso.url"
+  ! is_windows "$name" "$kind" || sudo_keepalive
+  run_iso "$name" "${exp:-uefi}" "${envs[@]}"
+}
+
+cmd_isos() {
+  local sets=("$@") jobs=() name exp s want results=() rc
+  [ ${#sets[@]} -gt 0 ] || sets=(all)
+  while read -r name exp; do
+    want=""
+    for s in "${sets[@]}"; do
+      case $s in
+        all) want=1 ;;
+        windows) [[ $name != win* ]] || want=1 ;;
+        linux) [[ $name == win* ]] || want=1 ;;
+        uefi | bios | secure-boot) [ "$exp" != "$s" ] || want=1 ;;
+        "$name" | "$name-$exp") want=1 ;;
+      esac
+    done
+    [ -z "$want" ] || jobs+=("$name $exp")
+  done < <(iso_jobs)
+  [ ${#jobs[@]} -gt 0 ] || die "isos: no job matches ${sets[*]} (ci/local.sh list)"
+  need_kvm
+  printf '%s\n' "${jobs[@]}" | grep -q '^win' && sudo_keepalive
+  say "${#jobs[@]} real-ISO jobs: $(printf '%s, ' "${jobs[@]}" | sed 's/, $//')"
+  for j in "${jobs[@]}"; do
+    # shellcheck disable=SC2086 # "NAME EXPERIMENT"
+    if run_iso $j; then rc=PASS; else rc=FAIL; fi
+    results+=("$rc  $j")
+  done
+  say "real ISOs"
+  printf '  %s\n' "${results[@]}"
+  ! printf '%s\n' "${results[@]}" | grep -q '^FAIL'
+}
+
+cmd_results() {
+  local d s
+  say "boot tests ($dir/vm, logs in $dir/logs)"
+  for d in "$dir"/vm/vm-*; do
+    [ -e "$d" ] || continue
+    printf '  %spass%s  %s\n' "$green" "$off" "$(basename "$d")"
+  done
+  for d in "$dir"/logs/vm-*.log; do
+    [ -e "$d" ] || continue
+    s=$(basename "$d" .log)
+    [ -e "$dir/vm/$s" ] || printf '  %sFAIL%s  %s (%s)\n' "$red" "$off" "$s" "$d"
+  done
+  say "real ISOs ($dir/real-iso/*/out)"
+  for d in "$dir"/real-iso/*/out/summary.txt; do
+    [ -e "$d" ] || continue
+    printf '  %s  (%s)\n' "$(head -n 1 "$d" | sed 's/^=== SUMMARY: //')" "$(date -r "$d" '+%F %R')"
+  done
+}
+
+cmd_pack() {
+  local f
+  f=$PWD/multiboot-test-results-$(date +%Y%m%d-%H%M).tar.gz
+  [ -d "$dir" ] || die "no results in $dir yet"
+  # Logs and screenshots only: not the ISOs, sticks or target disks.
+  (
+    cd "$dir"
+    shopt -s nullglob
+    paths=()
+    for p in logs real-iso/*/out vm/*; do [ ! -e "$p" ] || paths+=("$p"); done
+    [ ${#paths[@]} -gt 0 ] || die "no results in $dir yet"
+    tar --exclude='*.img' --exclude='*.iso' -czhf "$f" "${paths[@]}"
+  )
+  echo "$f ($(du -h "$f" | cut -f1))"
+}
+
+cmd=${1:-help}
+[ $# = 0 ] || shift
+case $cmd in
+  doctor) cmd_doctor ;;
+  list) cmd_list ;;
+  check) cmd_check ;;
+  vm) cmd_vm "$@" ;;
+  iso) cmd_iso "$@" ;;
+  isos) cmd_isos "$@" ;;
+  ci) cmd_check && cmd_vm ;;
+  results) cmd_results ;;
+  pack) cmd_pack ;;
+  help | -h | --help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

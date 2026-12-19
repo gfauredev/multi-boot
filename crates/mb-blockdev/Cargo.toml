@@ -1,0 +1,17 @@
+[package]
+name = "mb-blockdev"
+description = "Block device abstraction and composable adapters (no_std)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+std = []
+
+[dependencies]
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

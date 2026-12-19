@@ -1,0 +1,101 @@
+name: real ISOs
+
+# Boots real, unmodified distribution and Windows ISOs (downloaded from their
+# publishers at run time) from a multiboot drive under QEMU/KVM + OVMF.
+# Not hermetic and long (Windows Setup takes hours here), so it runs on
+# demand and when the harness itself changes, not on every push. The same
+# jobs run locally with ci/local.sh (docs/TESTING.md).
+on:
+  workflow_dispatch:
+  push:
+    paths: ['ci/real-iso/**', '.github/workflows/real-isos.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-isos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  iso:
+    name: real ISO
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        iso: [arch, ubuntu-server, ubuntu-desktop, fedora-workstation, debian-live, debian-netinst, win10, win11]
+        # Variants (see ci/real-iso/run.sh) are added with include: entries,
+        # e.g. {iso: win10, experiment: gap-window}.
+        experiment: ['']
+        include:
+          # Secure Boot with the current installers signed for it.
+          - {iso: fedora-workstation, experiment: secure-boot}
+          - {iso: ubuntu-desktop, experiment: secure-boot}
+          - {iso: debian-netinst, experiment: secure-boot}
+          - {iso: win10, experiment: secure-boot}
+          - {iso: win11, experiment: secure-boot}
+          # Legacy BIOS (SeaBIOS) with the installers' El Torito BIOS images.
+          - {iso: fedora-workstation, experiment: bios}
+          - {iso: ubuntu-desktop, experiment: bios}
+          - {iso: debian-netinst, experiment: bios}
+          - {iso: arch, experiment: bios}
+          - {iso: win10, experiment: bios}
+          - {iso: win11, experiment: bios}
+    steps:
+      # A push whose message contains "[real-iso: windows]",
+      # "[real-iso: secure-boot]" or "[real-iso: bios]" runs only those jobs
+      # (several tags add up), "[real-iso: skip]" none (saves runner time).
+      - name: Select
+        id: sel
+        env:
+          MSG: ${{ github.event.head_commit.message }}
+          ISO: ${{ matrix.iso }}
+          EXP: ${{ matrix.experiment }}
+        run: |
+          sel=""
+          for tag in windows secure-boot bios; do
+            if [[ "$MSG" == *"[real-iso: $tag]"* ]]; then sel+=" $tag"; fi
+          done
+          skip=0
+          if [[ "$MSG" == *"[real-iso: skip]"* ]]; then
+            skip=1
+          elif [ -n "$sel" ]; then
+            skip=1
+            if [[ "$sel" == *windows* && "$ISO" == win* ]]; then skip=0; fi
+            if [[ "$sel" == *secure-boot* && "$EXP" == secure-boot ]]; then skip=0; fi
+            if [[ "$sel" == *bios* && "$EXP" == bios ]]; then skip=0; fi
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+      - name: Enable KVM
+        if: steps.sel.outputs.skip != '1'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm || { echo "::error title=KVM::/dev/kvm is not available on this runner"; exit 1; }
+      - name: Free disk space
+        if: steps.sel.outputs.skip != '1'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost
+          sudo mkdir -p /mnt/real-iso && sudo chown "$USER" /mnt/real-iso
+          df -h / /mnt
+      - uses: actions/checkout@v5
+        if: steps.sel.outputs.skip != '1'
+      - uses: cachix/install-nix-action@v31
+        if: steps.sel.outputs.skip != '1'
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+      - name: ${{ matrix.iso }} ${{ matrix.experiment }}
+        if: steps.sel.outputs.skip != '1'
+        run: WORK=/mnt/real-iso ci/run.sh "real-${{ matrix.iso }}${{ matrix.experiment && '-' || '' }}${{ matrix.experiment }}" ci/real-iso/run.sh ${{ matrix.iso }} ${{ matrix.experiment }}
+      - name: Upload screenshots and logs
+        if: always() && steps.sel.outputs.skip != '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-iso-${{ matrix.iso }}${{ matrix.experiment && '-' || '' }}${{ matrix.experiment }}
+          path: /mnt/real-iso/${{ matrix.iso }}${{ matrix.experiment && '-' || '' }}${{ matrix.experiment }}/out
+          if-no-files-found: ignore
