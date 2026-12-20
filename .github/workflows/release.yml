@@ -9,13 +9,15 @@
 # - macOS: a universal binary (Apple silicon and Intel), built and tested
 #   on a macOS runner on an image file and on an attached raw disk image;
 # - the Secure Boot bundle when signed, and SHA256SUMS;
-# then the Nix build (every package of x86_64-linux and the development
-# shell) pushed to the gfauredev Cachix cache, and old releases deleted
+# then the Nix build (every package and the development shell, of
+# x86_64-linux and of macOS on Apple silicon) pushed to the gfauredev
+# Cachix cache, and old releases deleted
 # (ci/release-prune.sh: the newest of each of the last 8 major versions,
 # of the last 4 minor versions, and the last 2 releases are kept).
-# On branches, a push changing the packaging, or a manual run of ci, runs
-# everything as a dry run: every build and test, then a draft release
-# created, checked and deleted again; nothing is pushed to Cachix.
+# Elsewhere, everything runs as a dry run (every build and test, then a
+# draft release created, checked and deleted again; nothing pushed to
+# Cachix) when what it packages changed since the last dry run that passed
+# (ci/plan.sh unit release-dry-run), or when a manual run of ci asks.
 #
 # Works with immutable releases (Settings, General, Releases): the release
 # is a draft until every asset is uploaded and checked, then published in
@@ -29,6 +31,11 @@
 # `nix run .#sign-bundle`). Cachix uses the secret CACHIX_AUTH_TOKEN.
 on:
   workflow_call:
+    inputs:
+      force:
+        description: Units to run even if they passed (ci/plan.sh FORCE)
+        type: string
+        default: ''
     secrets:
       MB_SB_KEY:
         required: false
@@ -39,12 +46,14 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   linux:
     runs-on: ubuntu-latest
     outputs:
       mode: ${{ steps.mode.outputs.mode }}
+      key: ${{ steps.mode.outputs.key }}
       version: ${{ steps.build.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,14 +62,20 @@ jobs:
       - name: Mode
         id: mode
         env:
-          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && 'all' || inputs.force }}
         run: |
+          set -euo pipefail
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             # Only a SemVer tag naming Cargo.toml's version releases.
             ci/version.sh check "$GITHUB_REF_NAME"
             echo "mode=publish" >> "$GITHUB_OUTPUT"
-          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || git diff --name-only "$BEFORE" HEAD 2>/dev/null | grep -qE '^(packaging/|\.github/workflows/release\.yml|ci/version\.sh|ci/release-prune\.sh|ci/e2e/|nix/|crates/mb-cli/|crates/mb-blockdev/)' ||
-               ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            exit 0
+          fi
+          GITHUB_OUTPUT=/dev/null ci/plan.sh release-dry-run | tee plan.json
+          echo "key=$(jq -r '."release-dry-run".key' plan.json)" >> "$GITHUB_OUTPUT"
+          if [ "$(jq '."release-dry-run".run' plan.json)" = true ]; then
             echo "mode=dry-run" >> "$GITHUB_OUTPUT"
           else
             echo "mode=skip" >> "$GITHUB_OUTPUT"
@@ -248,6 +263,9 @@ jobs:
       VERSION: ${{ needs.linux.outputs.version }}
       MODE: ${{ needs.linux.outputs.mode }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/actions
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: assets-*
@@ -260,6 +278,7 @@ jobs:
           mv ../SHA256SUMS SHA256SUMS
           cat SHA256SUMS
       - name: Release
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -322,6 +341,7 @@ jobs:
           done
           if [ "$MODE" = dry-run ]; then
             echo "::notice title=release dry run::built and tested on Linux, macOS and Windows; draft release with $(wc -l < uploaded.txt) assets created and deleted"
+            echo "passed=true" >> "$GITHUB_OUTPUT"
           else
             immutable=$(gh api -X PATCH "repos/$repo/releases/$id" -F draft=false --jq '.immutable // false')
             published=1
@@ -330,6 +350,10 @@ jobs:
               echo "::warning title=release not immutable::enable immutable releases (Settings, General, Releases) so that $tag and its assets cannot change"
             fi
           fi
+      - if: steps.release.outputs.passed == 'true'
+        uses: ./.github/actions/passed
+        with:
+          key: ${{ needs.linux.outputs.key }}
 
   prune:
     name: delete old releases
@@ -393,3 +417,28 @@ jobs:
             while read -r p; do echo "- \`$p\`"; done < paths.txt
             echo "- development shell (\`nix develop\`)"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  cachix-macos:
+    name: push the macOS Nix build to Cachix
+    needs: [linux, publish]
+    if: needs.linux.outputs.mode == 'publish'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        with:
+          name: gfauredev
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          skipPush: true
+      - name: Build and push the packages
+        run: |
+          set -euo pipefail
+          nix eval --json .#packages.aarch64-darwin --apply builtins.attrNames |
+            jq -r '.[] | ".#packages.aarch64-darwin." + .' |
+            xargs nix build -L --no-link --print-out-paths | tee paths.txt
+          cachix push gfauredev < paths.txt
+      - name: Build and push the development shell
+        run: |
+          nix develop --profile dev-profile --command true
+          cachix push gfauredev dev-profile

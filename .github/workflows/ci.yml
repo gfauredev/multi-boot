@@ -14,21 +14,38 @@
 #      (.github/workflows/e2e.yml) and a minute of fuzzing per parser
 #      (.github/workflows/fuzz.yml, longer nightly)
 #   6. real ISOs (.github/workflows/real-isos.yml): every one on the
-#      default branch and for release tags, one picked at random elsewhere
+#      default branch and for release tags; elsewhere only those a commit
+#      message tag asks for ("[real-iso: ...]", ci/real-iso/plan.sh)
 #   7. release (.github/workflows/release.yml): published when a SemVer tag
 #      (vX.Y.Z or vX.Y.Z-PRE, naming Cargo.toml's version, see
 #      ci/version.sh) is pushed, with the Nix build pushed to Cachix and old
 #      releases pruned; a dry run on branches changing the packaging; none
 #      for pull requests.
+#
+# Every test (each step of the checks job, each boot test, each end-to-end,
+# fuzzing, real-ISO and release job) runs only if its inputs changed since
+# it last passed (ci/plan.sh: the Nix store paths and Git trees it depends
+# on; .github/actions/passed records a pass), and the heavy ones (more than
+# ~10 minutes: the power-loss test, the longest boot test, real ISOs, the
+# macOS Nix build, long fuzzing) only on the default branch and for tags.
+# The job summaries list what ran and why. A manual run can force units:
+# "all", or names (e.g. "power-loss vm-bios-nixos-window").
 on:
   push:
     # Ignored for tag pushes (GitHub evaluates no path filter for tags).
     paths-ignore: ['**.md', 'docs/**']
   pull_request:
   workflow_dispatch:
+    inputs:
+      run:
+        description: 'Tests to run even if they passed with the same inputs (heavy ones included): "all", or names (see ci/plan.sh)'
+        type: string
+        default: ''
 
 permissions:
   contents: read
+  # ci/plan.sh lists the cache entries recording passed tests.
+  actions: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -39,6 +56,10 @@ jobs:
   checks:
     name: format, lint, build, unit tests
     runs-on: ubuntu-latest
+    outputs:
+      # The boot tests to run (JSON array) and every unit's key.
+      vm: ${{ steps.plan.outputs.vm }}
+      keys: ${{ steps.plan.outputs.keys }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
@@ -52,29 +73,71 @@ jobs:
         env:
           TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
         run: ci/version.sh check "$TAG"
+      # What changed since each test last passed.
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          FORCE: ${{ inputs.run }}
+          CHECKS: format lint build reproducibility unit-tests coverage oracles power-loss
+          VM: vm-payload vm-hidpi-payload vm-aa64-payload vm-ia32-payload vm-nixos-direct vm-nixos-window vm-nixos-ramdisk vm-sb-payload vm-sb-unsigned vm-sb-not-enrolled vm-mbr-payload vm-mbr-nixos-window vm-bios-payload vm-bios-floppy-payload vm-bios-mbr-payload vm-bios-nixos-window vm-windows-answer vm-bios-windows-answer vm-fat32-nixos-window vm-bios-fat32-mbr-payload vm-fat32-windows-answer vm-img-payload vm-bios-img-payload vm-efi-payload vm-ignore vm-nondestructive vm-bios-nondestructive vm-persistence vm-bios-persistence
+        run: |
+          set -euo pipefail
+          read -ra units <<< "$CHECKS $VM"
+          ci/plan.sh "${units[@]}" | tee plan.json
+          echo "vm=$(jq -c '[to_entries[] | select(.value.run and (.key | startswith("vm-"))) | .key]' plan.json)" >> "$GITHUB_OUTPUT"
       - name: Format
+        if: fromJSON(steps.plan.outputs.run)['format']
         run: |
           ci/run.sh format nix build -L --keep-going --no-link \
             .#checks.x86_64-linux.fmt \
             .#checks.x86_64-linux.nixfmt
+      - if: fromJSON(steps.plan.outputs.run)['format']
+        uses: ./.github/actions/passed
+        with:
+          key: ${{ fromJSON(steps.plan.outputs.keys)['format'] }}
       - name: Lint
+        if: fromJSON(steps.plan.outputs.run)['lint']
         run: |
           ci/run.sh lint nix build -L --keep-going --no-link \
             .#checks.x86_64-linux.clippy \
             .#checks.x86_64-linux.clippy-uefi \
             .#checks.x86_64-linux.clippy-bios \
             .#checks.x86_64-linux.lint-scripts
+      - if: fromJSON(steps.plan.outputs.run)['lint']
+        uses: ./.github/actions/passed
+        with:
+          key: ${{ fromJSON(steps.plan.outputs.keys)['lint'] }}
       - name: Build
+        if: fromJSON(steps.plan.outputs.run)['build']
         run: |
           ci/run.sh build nix build -L --keep-going --no-link \
             .#cli .#efiAll .#test-iso-payload .#test-iso-bios-payload
+      - if: fromJSON(steps.plan.outputs.run)['build']
+        uses: ./.github/actions/passed
+        with:
+          key: ${{ fromJSON(steps.plan.outputs.keys)['build'] }}
       - name: Reproducibility
-        run: ci/run.sh reproducibility nix build -L --no-link --rebuild .#efiAll .#cli
+        if: fromJSON(steps.plan.outputs.run)['reproducibility']
+        run: |
+          nix build --no-link .#efiAll .#cli
+          ci/run.sh reproducibility nix build -L --no-link --rebuild .#efiAll .#cli
+      - if: fromJSON(steps.plan.outputs.run)['reproducibility']
+        uses: ./.github/actions/passed
+        with:
+          key: ${{ fromJSON(steps.plan.outputs.keys)['reproducibility'] }}
       - name: Unit tests
+        if: fromJSON(steps.plan.outputs.run)['unit-tests']
         run: ci/run.sh unit-tests nix build -L --no-link .#checks.x86_64-linux.tests
+      - if: fromJSON(steps.plan.outputs.run)['unit-tests']
+        uses: ./.github/actions/passed
+        with:
+          key: ${{ fromJSON(steps.plan.outputs.keys)['unit-tests'] }}
       # The previous run's total: this branch's latest, else the default
       # branch's (none on a first run: only the minimum applies).
       - name: Previous coverage
+        if: fromJSON(steps.plan.outputs.run)['coverage']
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: coverage-baseline.txt
@@ -83,6 +146,7 @@ jobs:
             coverage-${{ github.ref }}-
             coverage-refs/heads/${{ github.event.repository.default_branch }}-
       - name: Coverage
+        if: fromJSON(steps.plan.outputs.run)['coverage']
         run: |
           ci/run.sh coverage nix build -L --no-link .#checks.x86_64-linux.coverage
           cov=$(nix build --no-link --print-out-paths .#checks.x86_64-linux.coverage)
@@ -90,29 +154,45 @@ jobs:
           mv coverage-baseline.txt.out coverage-baseline.txt
           mkdir -p coverage && cp "$cov"/* coverage/
       - name: Upload the coverage report
+        if: fromJSON(steps.plan.outputs.run)['coverage']
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage
           path: coverage
       - name: Save coverage
+        if: fromJSON(steps.plan.outputs.run)['coverage']
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: coverage-baseline.txt
           key: coverage-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - if: fromJSON(steps.plan.outputs.run)['coverage']
+        uses: ./.github/actions/passed
+        with:
+          key: ${{ fromJSON(steps.plan.outputs.keys)['coverage'] }}
       - name: Oracles
+        if: fromJSON(steps.plan.outputs.run)['oracles']
         run: ci/run.sh oracles nix build -L --no-link .#checks.x86_64-linux.oracles
+      - if: fromJSON(steps.plan.outputs.run)['oracles']
+        uses: ./.github/actions/passed
+        with:
+          key: ${{ fromJSON(steps.plan.outputs.keys)['oracles'] }}
       - name: Power loss
+        if: fromJSON(steps.plan.outputs.run)['power-loss']
         run: ci/run.sh power-loss nix build -L --no-link .#checks.x86_64-linux.power-loss
+      - if: fromJSON(steps.plan.outputs.run)['power-loss']
+        uses: ./.github/actions/passed
+        with:
+          key: ${{ fromJSON(steps.plan.outputs.keys)['power-loss'] }}
 
   vm:
     name: boot tests (QEMU/KVM + OVMF)
     needs: checks
+    if: needs.checks.outputs.vm != '[]'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        test:
-          [vm-payload, vm-hidpi-payload, vm-aa64-payload, vm-ia32-payload, vm-nixos-direct, vm-nixos-window, vm-nixos-ramdisk, vm-sb-payload, vm-sb-unsigned, vm-sb-not-enrolled, vm-mbr-payload, vm-mbr-nixos-window, vm-bios-payload, vm-bios-floppy-payload, vm-bios-mbr-payload, vm-bios-nixos-window, vm-windows-answer, vm-bios-windows-answer, vm-fat32-nixos-window, vm-bios-fat32-mbr-payload, vm-fat32-windows-answer, vm-img-payload, vm-bios-img-payload, vm-efi-payload, vm-ignore, vm-nondestructive, vm-bios-nondestructive, vm-persistence, vm-bios-persistence]
+        test: ${{ fromJSON(needs.checks.outputs.vm) }}
     steps:
       - name: Enable KVM
         run: |
@@ -132,6 +212,9 @@ jobs:
             extra-trusted-public-keys = gfauredev.cachix.org-1:mGOZ5I0bDVatgwLhbuTasIiWpVjgCyMFjfIZEPjmQfM=
       - name: ${{ matrix.test }}
         run: ci/run.sh ${{ matrix.test }} nix build -L .#checks.x86_64-linux.${{ matrix.test }}
+      - uses: ./.github/actions/passed
+        with:
+          key: ${{ fromJSON(needs.checks.outputs.keys)[matrix.test] }}
       - name: Report serial console
         if: always()
         run: ci/report-vm.sh
@@ -140,6 +223,8 @@ jobs:
     name: CLI end-to-end
     needs: checks
     uses: ./.github/workflows/e2e.yml
+    with:
+      force: ${{ inputs.run || '' }}
 
   fuzz:
     name: fuzz
@@ -147,20 +232,28 @@ jobs:
     uses: ./.github/workflows/fuzz.yml
     with:
       seconds: 60
+      force: ${{ inputs.run || '' }}
 
   real-isos:
     name: real ISOs
-    needs: vm
+    needs: [checks, vm]
+    # Also when no boot test had to run.
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') }}
     uses: ./.github/workflows/real-isos.yml
     with:
-      # Every ISO on the default branch and for tags, one at random elsewhere.
-      scope: ${{ (github.event_name != 'pull_request' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/'))) && 'all' || 'random' }}
+      # Every ISO on the default branch and for tags; elsewhere, those a
+      # commit message tag names.
+      scope: ${{ (github.event_name != 'pull_request' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/'))) && 'all' || 'tagged' }}
+      force: ${{ inputs.run || '' }}
 
   release:
     name: release
-    needs: [real-isos, e2e]
-    if: github.event_name != 'pull_request'
+    needs: [checks, vm, e2e, real-isos]
+    if: ${{ github.event_name != 'pull_request' && !cancelled() && !contains(needs.*.result, 'failure') }}
     permissions:
       contents: write
+      actions: read
     uses: ./.github/workflows/release.yml
+    with:
+      force: ${{ inputs.run || '' }}
     secrets: inherit

@@ -376,17 +376,40 @@ stage starting only once the previous one passed:
    of fuzzing per target (`.github/workflows/fuzz.yml`);
 6. real ISOs (`.github/workflows/real-isos.yml`): every job of
    `ci/real-iso/jobs.txt` on the default branch and for release tags; elsewhere
-   one, picked at random. `[real-iso: windows]`, `[real-iso: secure-boot]` or
-   `[real-iso: bios]` in the commit message draw it from those jobs,
-   `[real-iso: all]` runs them all. A manual run of `real ISOs` takes any set of
-   jobs;
+   only those the commit message asks for: `[real-iso: windows]`,
+   `[real-iso: secure-boot]`, `[real-iso: bios]`, `[real-iso: all]` or a job id
+   (`[real-iso: nixos]`, `[real-iso: win11-bios]`; several add up). A manual run
+   of `real ISOs` takes any set of jobs;
 7. release (`.github/workflows/release.yml`): published for a pushed SemVer tag
    naming `Cargo.toml`'s version (README, Releasing), which also pushes every
    package and the development shell to the `gfauredev` Cachix cache (secret
    `CACHIX_AUTH_TOKEN`) and deletes old releases (`ci/release-prune.sh`); a dry
-   run on branches that change the packaging; it needs the real ISOs and the
-   command-line tests.
+   run elsewhere when what it packages changed; it needs every test.
 
 Apart from the pipeline: fuzzing for ten minutes per target every night
 (`fuzz.yml`), and mutation testing (`.github/workflows/mutants.yml`) of a pull
-request's changed lines and, weekly, of everything.
+request's changed lines (up to 60 mutants) and, weekly, of everything.
+
+### What Runs
+
+A test runs only if what it depends on changed since it last passed, and a
+heavy one (over ~10 minutes) only on the default branch and for tags.
+`ci/plan.sh` decides, for every step of the checks job and every other job: it
+hashes the test's inputs (the Nix store paths of what it builds or runs, which
+change with any source they are built from; the Git trees of the scripts and
+workflow it reads; the fuzzing time, the pull request's diff, the real ISO's
+current download URL, the latest release for the upgrade test) into a key. Once
+the test passes, `.github/actions/passed` saves an empty cache entry under that
+key, and later runs (of any branch or tag, or of the same pull request) skip the
+test. Each job summary has a table of what ran and why. Cache entries unused for
+7 days are evicted, so a test runs again at least weekly when it otherwise
+would not.
+
+Heavy: the power-loss test, `vm-bios-nixos-window`, every real ISO, the Nix
+build for macOS (`e2e.yml`, built from source), the nightly fuzzing and the
+weekly mutation testing. On other branches, a `[real-iso: ...]` commit message
+tag still asks for real ISOs. A manual run of `ci` (`run`: `all`, or names such
+as `power-loss vm-bios-nixos-window`) runs tests even if they passed, heavy ones
+included; manual runs of `fuzz`, `mutants` and `real ISOs` run everything they
+are asked for. To run every test once more after changing what a key covers,
+bump `SALT` in `ci/plan.sh`.

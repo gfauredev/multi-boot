@@ -6,6 +6,7 @@
 }:
 let
   inherit (pkgs) lib;
+  inherit (pkgs.stdenv.hostPlatform) isLinux isDarwin isx86_64;
   toolchain = pkgs.rust-bin.fromRustupToolchainFile ../rust-toolchain.toml;
   craneLib = (crane.mkLib pkgs).overrideToolchain (_: toolchain);
 
@@ -55,6 +56,12 @@ let
       }
     );
   efi = lib.mapAttrs (target: name: mkEfi "mb-efi" target name) uefiTargets;
+  x86Binutils =
+    if isLinux && isx86_64 then
+      pkgs.binutils-unwrapped
+    else
+      pkgs.pkgsCross.gnu64.buildPackages.binutils-unwrapped;
+  objcopy = if isLinux && isx86_64 then "objcopy" else "x86_64-unknown-linux-gnu-objcopy";
   # Legacy BIOS boot code (x86 only): stage 1 (MBR code) and stage 2.
   bios = craneLib.buildPackage (
     common
@@ -63,18 +70,21 @@ let
       cargoArtifacts = null;
       cargoExtraArgs = "-p mb-bios --target x86_64-unknown-none";
       doCheck = false;
-      nativeBuildInputs = [ pkgs.binutils-unwrapped ];
+      # GNU objcopy for x86_64 ELF: the host's own on x86_64 Linux, else a
+      # cross one (Darwin's binutils read Mach-O only).
+      nativeBuildInputs = [ x86Binutils ];
       installPhaseCommand = ''
         mkdir -p $out
         elf=target/x86_64-unknown-none/release/mb-bios
-        objcopy -O binary -j .mbr $elf $out/mbr.bin
-        objcopy -O binary -R .mbr $elf $out/stage2.bin
+        ${objcopy} -O binary -j .mbr $elf $out/mbr.bin
+        ${objcopy} -O binary -R .mbr $elf $out/stage2.bin
         test "$(stat -c %s $out/mbr.bin)" -le 424
       '';
     }
   );
   # Windows PE helper run by the temporary answer file (mb_image::windows):
-  # cross-compiled with MinGW (static CRT, no timestamp in the PE header).
+  # cross-compiled with MinGW (static CRT, no timestamp in the PE header),
+  # on x86_64 Linux and on macOS (Apple silicon).
   winCross = pkgs.pkgsCross.mingw-msvcrt-x86_64;
   winHelper = craneLib.buildPackage (
     common
@@ -100,7 +110,7 @@ let
       ${lib.concatMapStringsSep "\n" (d: "cp ${d}/* $out/") (lib.attrValues efi)}
       cp ${bios}/* $out/bios/
     ''
-    + lib.optionalString pkgs.stdenv.hostPlatform.isx86_64 ''
+    + lib.optionalString (isx86_64 || isDarwin) ''
       mkdir -p $out/windows
       cp ${winHelper}/mbwin-x64.exe $out/windows/
     ''
@@ -210,11 +220,15 @@ in
       bios
       ;
     win-helper = winHelper;
-    cli-static = cliStatic;
     cli-windows = cliWindows;
     efi-x86_64 = efi.x86_64;
     efi-aarch64 = efi.aarch64;
     efi-ia32 = efi.i686;
+  }
+  # Linux only: the static CLI, test images, firmware, Secure Boot signing
+  # (sbsigntool) and the real-ISO tools (KVM).
+  // lib.optionalAttrs isLinux {
+    cli-static = cliStatic;
     test-iso-payload = testIsos.payload;
     test-iso-bios-payload = testIsos.biosPayload;
     test-disk-payload = testIsos.diskPayload;
@@ -247,7 +261,7 @@ in
       ];
     };
   }
-  // lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 {
+  // lib.optionalAttrs (isLinux && isx86_64) {
     test-iso-nixos = testIsos.nixos;
   };
 
@@ -266,45 +280,6 @@ in
         ''
           cd $src
           find . -name '*.nix' -print0 | xargs -0 nixfmt --check
-          touch $out
-        '';
-    # CI and test scripts (shellcheck) and GitHub workflows (actionlint,
-    # which runs shellcheck on their run: scripts too).
-    lint-scripts =
-      pkgs.runCommand "multiboot-lint-scripts"
-        {
-          nativeBuildInputs = [
-            pkgs.shellcheck
-            pkgs.actionlint
-            pkgs.powershell
-          ];
-          src = lib.fileset.toSource {
-            root = ../.;
-            fileset = lib.fileset.unions [
-              ../ci
-              ../.github
-              ./oracles.sh
-              ./power-loss.sh
-            ];
-          };
-        }
-        ''
-          cd $src
-          find ci -name '*.sh' -print0 | xargs -0 shellcheck nix/oracles.sh nix/power-loss.sh
-          # PowerShell (the Windows end-to-end tests): parse errors.
-          for f in $(find ci -name '*.ps1'); do
-            HOME=$TMPDIR DOTNET_CLI_TELEMETRY_OPTOUT=1 pwsh -NoProfile -NonInteractive -Command \
-              "\$e = \$null; [void][Management.Automation.Language.Parser]::ParseFile('$f', [ref]\$null, [ref]\$e); if (\$e) { \$e | Out-String; exit 1 }"
-          done
-          actionlint .github/workflows/*.yml
-          # Third-party actions: a full commit SHA, then its version tag
-          # (Dependabot updates both).
-          if grep -nE '^\s*(- )?uses:' .github/workflows/*.yml |
-            grep -vE 'uses: \./|uses: [^@ ]+@[0-9a-f]{40} # v[0-9]+(\.[0-9]+)*$'; then
-            echo "pin these actions as owner/action@<full commit SHA> # vX.Y.Z" >&2
-            exit 1
-          fi
-          bash ci/release-prune.sh --self-test
           touch $out
         '';
     clippy = craneLib.cargoClippy (
@@ -340,6 +315,50 @@ in
         cargoArtifacts = hostDeps;
       }
     );
+    inherit (efi) x86_64 aarch64 i686;
+    inherit bios;
+  }
+  # Linux tools (exfatprogs, util-linux, Wine...).
+  // lib.optionalAttrs isLinux {
+    # CI and test scripts (shellcheck) and GitHub workflows (actionlint,
+    # which runs shellcheck on their run: scripts too).
+    lint-scripts =
+      pkgs.runCommand "multiboot-lint-scripts"
+        {
+          nativeBuildInputs = [
+            pkgs.shellcheck
+            pkgs.actionlint
+            pkgs.powershell
+          ];
+          src = lib.fileset.toSource {
+            root = ../.;
+            fileset = lib.fileset.unions [
+              ../ci
+              ../.github
+              ./oracles.sh
+              ./power-loss.sh
+            ];
+          };
+        }
+        ''
+          cd $src
+          find ci -name '*.sh' -print0 | xargs -0 shellcheck nix/oracles.sh nix/power-loss.sh
+          # PowerShell (the Windows end-to-end tests): parse errors.
+          for f in $(find ci -name '*.ps1'); do
+            HOME=$TMPDIR DOTNET_CLI_TELEMETRY_OPTOUT=1 pwsh -NoProfile -NonInteractive -Command \
+              "\$e = \$null; [void][Management.Automation.Language.Parser]::ParseFile('$f', [ref]\$null, [ref]\$e); if (\$e) { \$e | Out-String; exit 1 }"
+          done
+          actionlint .github/workflows/*.yml
+          # Third-party actions: a full commit SHA, then its version tag
+          # (Dependabot updates both).
+          if grep -nE '^\s*(- )?uses:' .github/workflows/*.yml .github/actions/*/action.yml |
+            grep -vE 'uses: \./|uses: [^@ ]+@[0-9a-f]{40} # v[0-9]+(\.[0-9]+)*$'; then
+            echo "pin these actions as owner/action@<full commit SHA> # vX.Y.Z" >&2
+            exit 1
+          fi
+          bash ci/release-prune.sh --self-test
+          touch $out
+        '';
     # Unit test line coverage of the host crates (cargo-llvm-cov): an LCOV
     # file, the llvm-cov JSON summary and a text table, read by
     # ci/coverage.sh (thresholds, CI job summary). Test-only files
@@ -390,10 +409,8 @@ in
       ];
       testIso = testIsos.payload;
     } (builtins.readFile ./power-loss.sh);
-    inherit (efi) x86_64 aarch64 i686;
-    inherit bios;
   }
-  // lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 (
+  // lib.optionalAttrs (isLinux && isx86_64) (
     vmTests
     // {
       # The Windows CLI under Wine, on image files: install, add an ISO, a
@@ -447,78 +464,114 @@ in
 
   # The same boot tests without KVM (software CPU emulation), for machines
   # without /dev/kvm: nix build .#tcg.vm-payload (ci/local.sh vm --tcg).
-  legacyPackages = lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 { tcg = mkVmTests true; };
+  legacyPackages = lib.optionalAttrs (isLinux && isx86_64) { tcg = mkVmTests true; };
 
   # Boot a multiboot drive by hand: nix run .#qemu -- [OPTIONS] DISK.img
-  apps.qemu = {
-    type = "app";
-    program = toString (
-      pkgs.writeShellScript "multiboot-qemu" ''
-        set -eu
-        usage() {
-          echo "usage: nix run .#qemu -- [--bios | --secure-boot] [--target DISK.img] DISK.img [QEMU ARGS...]"
-          echo "  --bios         legacy BIOS (SeaBIOS) instead of UEFI (OVMF)"
-          echo "  --secure-boot  Secure Boot enforced, Microsoft keys and the test key (MOK) enrolled;"
-          echo "                 the drive needs the test-signed bundle (multiboot install --secure-boot"
-          echo "                 --efi-dir \$(nix build --print-out-paths .#sb-test-bundle))"
-          echo "  --target IMG   a second, internal (AHCI) disk, created empty (64 GiB, sparse) if missing:"
-          echo "                 somewhere to install an OS"
-          echo "The drive is an emulated USB stick; guest writes to it are kept."
-          exit 2
-        }
-        fw=uefi target=""
-        while [ $# -gt 0 ]; do
-          case $1 in
-            --bios) fw=bios ;;
-            --secure-boot) fw=sb ;;
-            --target) target=''${2:?--target needs a file}; shift ;;
-            -h | --help) usage ;;
-            *) break ;;
-          esac
+  # On macOS: x86 emulated (TCG), QEMU's own edk2 firmware, no Secure Boot.
+  apps.qemu =
+    let
+      qemu = if isLinux then pkgs.qemu_kvm else pkgs.qemu;
+      accel = if isLinux then "-enable-kvm -cpu host" else "-accel tcg -cpu max";
+      firmware =
+        if isLinux then
+          {
+            code = "${ovmf}/FV/OVMF_CODE.fd";
+            vars = "${ovmf}/FV/OVMF_VARS.fd";
+          }
+        else
+          {
+            code = "${qemu}/share/qemu/edk2-x86_64-code.fd";
+            vars = "${qemu}/share/qemu/edk2-i386-vars.fd";
+          };
+    in
+    {
+      type = "app";
+      program = toString (
+        pkgs.writeShellScript "multiboot-qemu" ''
+          set -eu
+          usage() {
+            echo "usage: nix run .#qemu -- [--bios | --secure-boot] [--target DISK.img] DISK.img [QEMU ARGS...]"
+            echo "  --bios         legacy BIOS (SeaBIOS) instead of UEFI (OVMF)"
+            echo "  --secure-boot  Secure Boot enforced, Microsoft keys and the test key (MOK) enrolled;"
+            echo "                 the drive needs the test-signed bundle (multiboot install --secure-boot"
+            echo "                 --efi-dir \$(nix build --print-out-paths .#sb-test-bundle))"
+            echo "  --target IMG   a second, internal (AHCI) disk, created empty (64 GiB, sparse) if missing:"
+            echo "                 somewhere to install an OS"
+            echo "The drive is an emulated USB stick; guest writes to it are kept."
+            exit 2
+          }
+          fw=uefi target=""
+          while [ $# -gt 0 ]; do
+            case $1 in
+              --bios) fw=bios ;;
+              --secure-boot) fw=sb ;;
+              --target) target=''${2:?--target needs a file}; shift ;;
+              -h | --help) usage ;;
+              *) break ;;
+            esac
+            shift
+          done
+          disk=''${1:-}
+          [ -n "$disk" ] || usage
           shift
-        done
-        disk=''${1:-}
-        [ -n "$disk" ] || usage
-        shift
-        args=(-enable-kvm -cpu host -m 4096 -smp 2 -machine q35)
-        case $fw in
-          uefi) code=${ovmf}/FV/OVMF_CODE.fd vars=${ovmf}/FV/OVMF_VARS.fd ;;
-          sb)
-            code=${sb.ovmf}/FV/OVMF_CODE.fd vars=${sb.vars.mok}
-            args=(-enable-kvm -cpu host -m 4096 -smp 2 -machine q35,smm=on
-              -global driver=cfi.pflash01,property=secure,value=on) ;;
-        esac
-        if [ "$fw" != bios ]; then
-          v=$(mktemp); trap 'rm -f "$v"' EXIT
-          cp "$vars" "$v"; chmod +w "$v"
-          args+=(-drive "if=pflash,format=raw,unit=0,readonly=on,file=$code"
-            -drive "if=pflash,format=raw,unit=1,file=$v")
-        fi
-        args+=(-device qemu-xhci -drive "if=none,id=stick,format=raw,file=$disk"
-          -device usb-storage,drive=stick,removable=on)
-        if [ -n "$target" ]; then
-          [ -e "$target" ] || ${pkgs.coreutils}/bin/truncate -s 64G "$target"
-          args+=(-drive "if=none,id=target,format=raw,file=$target" -device ide-hd,bus=ide.0,drive=target)
-        fi
-        ${pkgs.qemu_kvm}/bin/qemu-system-x86_64 "''${args[@]}" "$@"
-      ''
-    );
-  };
+          args=(${accel} -m 4096 -smp 2 -machine q35)
+          case $fw in
+            uefi) code=${firmware.code} vars=${firmware.vars} ;;
+            sb)
+              ${
+                if isLinux then
+                  ''
+                    code=${sb.ovmf}/FV/OVMF_CODE.fd vars=${sb.vars.mok}
+                    args=(${accel} -m 4096 -smp 2 -machine q35,smm=on
+                      -global driver=cfi.pflash01,property=secure,value=on)''
+                else
+                  ''echo "--secure-boot needs Linux (Secure Boot firmware build)" >&2; exit 2''
+              } ;;
+          esac
+          if [ "$fw" != bios ]; then
+            v=$(mktemp); trap 'rm -f "$v"' EXIT
+            cp "$vars" "$v"; chmod +w "$v"
+            args+=(-drive "if=pflash,format=raw,unit=0,readonly=on,file=$code"
+              -drive "if=pflash,format=raw,unit=1,file=$v")
+          fi
+          args+=(-device qemu-xhci -drive "if=none,id=stick,format=raw,file=$disk"
+            -device usb-storage,drive=stick,removable=on)
+          if [ -n "$target" ]; then
+            [ -e "$target" ] || ${pkgs.coreutils}/bin/truncate -s 64G "$target"
+            args+=(-drive "if=none,id=target,format=raw,file=$target" -device ide-hd,bus=ide.0,drive=target)
+          fi
+          ${qemu}/bin/qemu-system-x86_64 "''${args[@]}" "$@"
+        ''
+      );
+    };
 
-  devShell = craneLib.devShell {
-    packages = with pkgs; [
-      qemu_kvm
-      OVMF.fd
-      xorriso
-      mtools
-      dosfstools
-      exfatprogs
-      gptfdisk
-      cargo-nextest
-      cargo-deny
-      diffoscope
-      nixfmt-rfc-style
-    ];
-    OVMF_DIR = "${ovmf}/FV";
-  };
+  # On macOS: no KVM, OVMF build or exfatprogs (QEMU emulates, with its own
+  # edk2 firmware under share/qemu).
+  devShell = craneLib.devShell (
+    {
+      packages =
+        with pkgs;
+        [
+          xorriso
+          mtools
+          dosfstools
+          gptfdisk
+          cargo-nextest
+          cargo-deny
+          nixfmt
+        ]
+        ++ (
+          if isLinux then
+            [
+              qemu_kvm
+              OVMF.fd
+              exfatprogs
+              diffoscope
+            ]
+          else
+            [ qemu ]
+        );
+    }
+    // lib.optionalAttrs isLinux { OVMF_DIR = "${ovmf}/FV"; }
+  );
 }

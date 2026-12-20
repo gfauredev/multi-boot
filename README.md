@@ -160,6 +160,12 @@ and the MOK list.
 nix develop          # toolchain with UEFI targets, QEMU, OVMF, fsck tools
 ```
 
+Linux (x86_64, aarch64) and macOS on Apple silicon (nixpkgs no longer supports
+Intel Macs): `nix run github:gfauredev/multi-boot -- --help` runs the CLI, with
+every boot binary; on macOS the development shell has QEMU without KVM or OVMF
+(`nix run .#qemu` emulates the PC with QEMU's own UEFI firmware, without Secure
+Boot), and the boot tests, firmware and Secure Boot tools need Linux.
+
 ```bash
 cargo test           # host crates
 ```

@@ -3,6 +3,10 @@
 # one at a time; each should make a unit test fail. On pull requests, only
 # the changed lines, and a mutant no test catches fails the check; every
 # week, all of them (in shards), as a report (job summary, mutants.out).
+# Each runs only if the tested code changed since it last passed
+# (ci/plan.sh); on pull requests, a change with more than 60 mutants
+# (heavy: over ~10 minutes) is left to the weekly run. A manual run tests
+# them all.
 on:
   pull_request:
     paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', '.cargo/mutants.toml', '.github/workflows/mutants.yml']
@@ -12,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   CARGO_MUTANTS_VERSION: 27.1.0
@@ -27,22 +32,51 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff "$BASE"...HEAD > change.diff
+          PR_DIFF_FILE=change.diff ci/plan.sh mutants-diff
       - name: Tools
+        if: fromJSON(steps.plan.outputs.run)['mutants-diff']
         run: |
           rustup show active-toolchain || rustup toolchain install
           cargo install cargo-mutants --locked --version "$CARGO_MUTANTS_VERSION"
-      - name: Mutants of the changed lines
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
+      - name: Size
+        id: size
+        if: fromJSON(steps.plan.outputs.run)['mutants-diff']
         run: |
           set -euo pipefail
-          git diff "$BASE"...HEAD > change.diff
+          read -ra pkgs <<< "$PACKAGES"
+          args=()
+          for p in "${pkgs[@]}"; do args+=(-p "$p"); done
+          n=$(cargo mutants --list --in-diff change.diff "${args[@]}" | wc -l)
+          echo "$n mutants in the change"
+          if [ "$n" -gt 60 ]; then
+            echo "::notice title=mutants::$n mutants in the change (over 60, more than ~10 minutes): left to the weekly run"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Mutants of the changed lines
+        id: mutants
+        if: steps.size.outputs.run == 'true'
+        run: |
+          set -euo pipefail
           read -ra pkgs <<< "$PACKAGES"
           args=()
           for p in "${pkgs[@]}"; do args+=(-p "$p"); done
           ci/run.sh mutants cargo mutants --in-diff change.diff "${args[@]}" --no-shuffle
+      - if: steps.size.outputs.run == 'true'
+        uses: ./.github/actions/passed
+        with:
+          key: ${{ fromJSON(steps.plan.outputs.keys)['mutants-diff'] }}
       - name: Missed mutants
-        if: always()
+        if: always() && steps.mutants.outcome != 'skipped'
         run: |
           {
             echo "### Mutants no test caught"
@@ -57,14 +91,35 @@ jobs:
           path: mutants.out
           if-no-files-found: ignore
 
+  plan:
+    name: choose the shards
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      keys: ${{ steps.plan.outputs.keys }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && 'all' || '' }}
+        run: |
+          set -euo pipefail
+          ci/plan.sh mutants-shard-{0..7} | tee plan.json
+          echo "shards=$(jq -c '[to_entries[] | select(.value.run) | .key | ltrimstr("mutants-shard-") | tonumber]' plan.json)" >> "$GITHUB_OUTPUT"
+
   all:
     name: all mutants (shard ${{ matrix.shard }}/8)
-    if: github.event_name != 'pull_request'
+    needs: plan
+    if: needs.plan.outputs.shards != '[]'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Tools
@@ -85,6 +140,9 @@ jobs:
             2 | 3) echo "::warning title=mutants::$(wc -l < mutants.out/missed.txt) mutant(s) no test caught (shard ${{ matrix.shard }})" ;;
             *) exit "$code" ;;
           esac
+      - uses: ./.github/actions/passed
+        with:
+          key: ${{ fromJSON(needs.plan.outputs.keys)[format('mutants-shard-{0}', matrix.shard)] }}
       - name: Report
         if: always()
         run: |

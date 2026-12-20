@@ -2,17 +2,23 @@
 # releases, downloaded from their publishers at run time) from a multiboot
 # drive under QEMU/KVM + OVMF. Not hermetic and long (Windows Setup takes
 # hours here). Stage 6 of the ci workflow: every job of ci/real-iso/jobs.txt
-# on the default branch, one picked at random elsewhere (see
-# ci/real-iso/plan.sh for the commit message tags that change the draw).
-# Also runs on demand, for any set of jobs. The same jobs run locally with
-# ci/local.sh (TESTING.md).
+# on the default branch and for tags; elsewhere only the jobs a commit
+# message tag asks for (e.g. "[real-iso: windows]", "[real-iso: nixos]",
+# see ci/real-iso/plan.sh). Either way, a job runs only if its inputs (the
+# ISO's current download URL, the test scripts, the tools) changed since it
+# last passed (ci/plan.sh). Also runs on demand, for any set of jobs (run
+# even if passed). The same jobs run locally with ci/local.sh (TESTING.md).
 on:
   workflow_call:
     inputs:
       scope:
-        description: all, random, or job ids (see ci/real-iso/plan.sh)
+        description: all, tagged, random, or job ids (see ci/real-iso/plan.sh)
         type: string
-        default: random
+        default: tagged
+      force:
+        description: Units to run even if they passed (ci/plan.sh FORCE)
+        type: string
+        default: ''
   workflow_dispatch:
     inputs:
       scope:
@@ -22,32 +28,62 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   plan:
     name: choose the ISOs
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
+      matrix: ${{ steps.passed.outputs.matrix }}
+      keys: ${{ steps.passed.outputs.keys }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Plan
-        id: plan
+      - name: Scope
+        id: scope
         env:
           SCOPE: ${{ inputs.scope }}
           MSG: ${{ github.event.head_commit.message }}
         run: |
           matrix=$(ci/real-iso/plan.sh "$SCOPE")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-          {
-            echo "### Real ISOs ($SCOPE)"
-            jq -r '.[] | "- \(.id)"' <<<"$matrix"
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "### Real ISOs ($SCOPE): $(jq length <<<"$matrix") in scope" >> "$GITHUB_STEP_SUMMARY"
           jq -r '.[].id' <<<"$matrix"
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        if: steps.scope.outputs.matrix != '[]'
+        with:
+          extra_nix_config: |
+            extra-substituters = https://gfauredev.cachix.org
+            extra-trusted-public-keys = gfauredev.cachix.org-1:mGOZ5I0bDVatgwLhbuTasIiWpVjgCyMFjfIZEPjmQfM=
+      # The jobs in scope whose inputs changed since they last passed.
+      - name: Plan
+        id: passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          MATRIX: ${{ steps.scope.outputs.matrix }}
+          # On demand: every job asked for; a commit message tag also asks
+          # for heavy jobs off the default branch.
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && 'all' || inputs.force }}
+          HEAVY: ${{ inputs.scope == 'all' && '' || '1' }}
+        run: |
+          set -euo pipefail
+          if [ "$MATRIX" = '[]' ]; then
+            echo "matrix=[]" >> "$GITHUB_OUTPUT"
+            echo "keys={}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mapfile -t units < <(jq -r '.[] | "real-" + .id' <<<"$MATRIX")
+          GITHUB_OUTPUT=/dev/null ci/plan.sh "${units[@]}" | tee plan.json
+          {
+            echo "matrix=$(jq -c --slurpfile p plan.json '[.[] | select($p[0]["real-" + .id].run)]' <<<"$MATRIX")"
+            echo "keys=$(jq -c 'map_values(.key)' plan.json)"
+          } >> "$GITHUB_OUTPUT"
 
   iso:
     name: ${{ matrix.id }}
     needs: plan
+    if: needs.plan.outputs.matrix != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 330
     strategy:
@@ -80,6 +116,9 @@ jobs:
           ISO: ${{ matrix.iso }}
           EXP: ${{ matrix.experiment }}
         run: WORK=/mnt/real-iso ci/run.sh "real-$ID" ci/real-iso/run.sh "$ISO" ${EXP:+"$EXP"}
+      - uses: ./.github/actions/passed
+        with:
+          key: ${{ fromJSON(needs.plan.outputs.keys)[format('real-{0}', matrix.id)] }}
       - name: Upload screenshots and logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

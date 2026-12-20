@@ -5,12 +5,19 @@
 # grown by earlier runs (cached), for a minute on every push (called by
 # ci), ten minutes nightly. A crash fails the job and its input is
 # uploaded: reproduce with `cargo +nightly fuzz run TARGET FILE`.
+# A target is fuzzed only if the fuzzed code changed since it last passed
+# for as long (ci/plan.sh); the nightly runs (heavy) only on the default
+# branch. A manual run fuzzes every target.
 on:
   workflow_call:
     inputs:
       seconds:
         type: number
         default: 60
+      force:
+        description: Units to run even if they passed (ci/plan.sh FORCE)
+        type: string
+        default: ''
   schedule:
     - cron: '17 3 * * *'
   workflow_dispatch:
@@ -21,17 +28,43 @@ on:
 
 permissions:
   contents: read
+  actions: read
+
+env:
+  SECONDS_PER_TARGET: ${{ inputs.seconds || 600 }}
 
 jobs:
+  plan:
+    name: choose the targets
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.plan.outputs.targets }}
+      keys: ${{ steps.plan.outputs.keys }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && 'all' || inputs.force }}
+          TARGETS: iso fs exfat fat gpt config journal answer efi
+        run: |
+          set -euo pipefail
+          read -ra targets <<< "$TARGETS"
+          ci/plan.sh "${targets[@]/#/fuzz-}" | tee plan.json
+          echo "targets=$(jq -c '[to_entries[] | select(.value.run) | .key | ltrimstr("fuzz-")]' plan.json)" >> "$GITHUB_OUTPUT"
+
   fuzz:
     name: fuzz ${{ matrix.target }}
+    needs: plan
+    if: needs.plan.outputs.targets != '[]'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        target: [iso, fs, exfat, fat, gpt, config, journal, answer, efi]
+        target: ${{ fromJSON(needs.plan.outputs.targets) }}
     env:
-      SECONDS_PER_TARGET: ${{ inputs.seconds || 600 }}
       CARGO_FUZZ_VERSION: 0.13.2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,6 +97,9 @@ jobs:
         with:
           path: fuzz/corpus/${{ matrix.target }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+      - uses: ./.github/actions/passed
+        with:
+          key: ${{ fromJSON(needs.plan.outputs.keys)[format('fuzz-{0}', matrix.target)] }}
       - name: Upload the crash
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

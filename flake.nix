@@ -25,6 +25,8 @@
       systems = [
         "x86_64-linux"
         "aarch64-linux"
+        # Apple silicon (nixpkgs no longer supports Intel macOS).
+        "aarch64-darwin"
       ];
       forAllSystems =
         f:
@@ -45,6 +47,6 @@
       legacyPackages = nixpkgs.lib.mapAttrs (_: s: s.legacyPackages) perSystem;
       devShells = nixpkgs.lib.mapAttrs (_: s: { default = s.devShell; }) perSystem;
       apps = nixpkgs.lib.mapAttrs (_: s: s.apps) perSystem;
-      formatter = forAllSystems (pkgs: pkgs.nixfmt-rfc-style);
+      formatter = forAllSystems (pkgs: pkgs.nixfmt);
     };
 }

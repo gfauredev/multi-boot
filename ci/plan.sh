@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+# Decides which test units of a CI run to run: a unit runs only if no run
+# passed with the same inputs, and a heavy unit (more than ~10 minutes)
+# only on the default branch and for tags.
+#
+# Usage: ci/plan.sh UNIT...
+#   Prints {"UNIT": {"run": true|false, "key": "pass-UNIT-HASH", "why": ...}}
+#   and, in GitHub Actions, writes the outputs run ({"UNIT": bool}), keys
+#   ({"UNIT": key}) and units (the units to run, a JSON array), and a table
+#   to the job summary.
+#
+# A unit's key hashes its inputs (see inputs() below): the Nix store paths
+# of what it builds or runs (which change with any source they depend on),
+# the Git trees of the files it reads, and some values. Once the unit
+# passes, the job saves an empty cache entry under its key
+# (.github/actions/passed); a later run finding that entry (same branch,
+# any branch, or a tag; not another pull request) skips the unit. GitHub
+# evicts cache entries after 7 days unused, so every unit runs at least
+# weekly on a busy repository.
+#
+# Environment:
+#   FORCE     "all", or units (separated by spaces or commas) to run anyway,
+#             heavy ones included (workflow_dispatch);
+#   HEAVY     1 to allow heavy units (default: on the default branch and
+#             tags only), 0 to refuse them;
+#   GH_TOKEN, GITHUB_REPOSITORY, GITHUB_REF: to find passed runs (without
+#             a token, every unit runs: nothing is known to have passed);
+#   DEFAULT_BRANCH (default: asked to GitHub);
+#   SECONDS_PER_TARGET (fuzz-*), PR_DIFF_FILE (mutants-diff: the change's
+#             diff).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# Bump to make every unit run once more (e.g. after a change of what a key
+# covers).
+SALT=1
+
+[ $# -gt 0 ] || { echo "usage: ci/plan.sh UNIT..." >&2; exit 2; }
+
+linux=x86_64-linux
+# The files every host build reads.
+rust=(git:crates git:Cargo.toml git:Cargo.lock git:rust-toolchain.toml git:.cargo)
+# The command line's test data (built by Nix).
+testdata=("nix:packages.$linux.test-iso-payload" "nix:packages.$linux.test-disk-payload"
+  "nix:packages.$linux.payload" "nix:packages.$linux.sb-test-bundle")
+
+# inputs UNIT: sets HEAVY_UNIT (0|1) and IN (the unit's inputs).
+inputs() {
+  HEAVY_UNIT=0
+  IN=(git:ci/run.sh)
+  case $1 in
+  format) IN+=("nix:checks.$linux.fmt" "nix:checks.$linux.nixfmt") ;;
+  lint)
+    IN+=("nix:checks.$linux.clippy" "nix:checks.$linux.clippy-uefi"
+      "nix:checks.$linux.clippy-bios" "nix:checks.$linux.lint-scripts") ;;
+  build)
+    IN+=("nix:packages.$linux.cli" "nix:packages.$linux.efiAll"
+      "nix:packages.$linux.test-iso-payload" "nix:packages.$linux.test-iso-bios-payload") ;;
+  reproducibility) IN+=("nix:packages.$linux.efiAll" "nix:packages.$linux.cli") ;;
+  unit-tests) IN+=("nix:checks.$linux.tests") ;;
+  coverage) IN+=("nix:checks.$linux.coverage" git:ci/coverage.sh) ;;
+  oracles) IN+=("nix:checks.$linux.oracles") ;;
+  power-loss) HEAVY_UNIT=1 IN+=("nix:checks.$linux.power-loss") ;;
+  vm-*)
+    # The longest boot test (~25 minutes).
+    [ "$1" = vm-bios-nixos-window ] && HEAVY_UNIT=1
+    IN+=("nix:checks.$linux.$1" git:ci/report-vm.sh) ;;
+  e2e-linux)
+    IN+=(git:ci/e2e git:.github/workflows/e2e.yml "nix:packages.$linux.cli-static"
+      "nix:packages.$linux.ovmf" "${testdata[@]}" release:latest) ;;
+  e2e-macos)
+    IN+=(git:ci/e2e git:.github/workflows/e2e.yml "${rust[@]}"
+      "nix:packages.$linux.efiAll" "${testdata[@]}") ;;
+  e2e-windows)
+    IN+=(git:ci/e2e git:.github/workflows/e2e.yml "${rust[@]}"
+      "nix:packages.$linux.cli-windows" "${testdata[@]}") ;;
+  macos-nix)
+    # Built from source on macOS (no binary cache for it outside releases).
+    HEAVY_UNIT=1
+    IN+=(git:ci/e2e git:.github/workflows/e2e.yml "${testdata[@]}"
+      nix:packages.aarch64-darwin.default nix:packages.aarch64-darwin.efiAll
+      nix:devShells.aarch64-darwin.default) ;;
+  fuzz-*)
+    local s=${SECONDS_PER_TARGET:-60}
+    # Nightly runs last 10 minutes per target.
+    [ "$s" -gt 300 ] && HEAVY_UNIT=1
+    IN+=(git:fuzz "${rust[@]}" git:.github/workflows/fuzz.yml "value:seconds=$s") ;;
+  mutants-diff)
+    IN+=("${rust[@]}" git:.github/workflows/mutants.yml
+      "value:diff=$(sha256sum < "${PR_DIFF_FILE:-/dev/null}" | cut -c1-16)") ;;
+  mutants-shard-*) HEAVY_UNIT=1 IN+=("${rust[@]}" git:.github/workflows/mutants.yml) ;;
+  real-*)
+    # Real ISOs: from minutes to hours; the ISO's current download URL
+    # (which names its version) is an input.
+    HEAVY_UNIT=1
+    local id=${1#real-} name
+    name=$(awk -v id="$id" '!/^#/ && NF { e = ($2 == "uefi" ? "" : "-" $2); if ($1 e == id) print $1 }' ci/real-iso/jobs.txt)
+    [ -n "$name" ] || { echo "unknown real-ISO job: $id" >&2; exit 2; }
+    IN+=(git:ci/real-iso git:.github/workflows/real-isos.yml "iso:$name"
+      "nix:packages.$linux.real-iso-tools" "nix:packages.$linux.cli" "nix:packages.$linux.ovmf"
+      "nix:packages.$linux.ovmf-sb" "nix:packages.$linux.ovmf-sb-vars-mok"
+      "nix:packages.$linux.sb-test-bundle") ;;
+  release-dry-run)
+    IN+=(git:packaging git:nix "${rust[@]}" git:flake.nix git:flake.lock
+      git:.github/workflows/release.yml git:ci/version.sh git:ci/release-prune.sh git:ci/e2e) ;;
+  *) echo "unknown unit: $1" >&2; exit 2 ;;
+  esac
+}
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# Store paths, one evaluation per attribute set (e.g. checks.x86_64-linux).
+nix_path() { # SET.ATTR
+  local set=${1%.*} attr=${1##*.} f
+  f="$tmp/nix-${set//\//_}.json"
+  if [ ! -e "$f" ]; then
+    nix eval --json ".#$set" --apply 'builtins.mapAttrs (_: d: d.outPath)' > "$f" 2> "$tmp/nix.err" ||
+      { cat "$tmp/nix.err" >&2; echo "nix eval .#$set failed" >&2; exit 1; }
+  fi
+  jq -er --arg a "$attr" '.[$a]' "$f" || { echo "no $set.$attr" >&2; exit 1; }
+}
+
+value() { # INPUT -> its current value
+  case $1 in
+  nix:*) nix_path "${1#nix:}" ;;
+  git:*) git rev-parse "HEAD:${1#git:}" 2>/dev/null || echo none ;;
+  value:*) echo "${1#value:}" ;;
+  release:latest)
+    if [ -n "${GH_TOKEN:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
+      gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || echo none
+    else
+      echo none
+    fi ;;
+  iso:*) cat "$tmp/iso-${1#iso:}" ;;
+  esac
+}
+
+# Units passed earlier: the keys of the "pass-" cache entries visible here.
+default_branch=${DEFAULT_BRANCH:-}
+passed=$tmp/passed
+: > "$passed"
+if [ -n "${GH_TOKEN:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
+  [ -n "$default_branch" ] || default_branch=$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch)
+  page=1
+  while :; do
+    if ! gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=pass-&per_page=100&page=$page" > "$tmp/page.json"; then
+      echo "::warning title=plan::cannot list the cache entries (actions: read permission?): running every unit" >&2
+      : > "$passed"
+      break
+    fi
+    jq -r --arg ref "${GITHUB_REF:-}" '.actions_caches[]
+      | select(.ref == $ref or (.ref | startswith("refs/heads/")) or (.ref | startswith("refs/tags/")))
+      | .key' "$tmp/page.json" >> "$passed"
+    [ "$(jq '.actions_caches | length' "$tmp/page.json")" -eq 100 ] || break
+    page=$((page + 1))
+  done
+fi
+heavy=${HEAVY:-}
+if [ -z "$heavy" ]; then
+  heavy=0
+  case ${GITHUB_REF:-} in
+  refs/tags/*) heavy=1 ;;
+  "refs/heads/$default_branch") [ -n "$default_branch" ] && heavy=1 ;;
+  esac
+fi
+force=" ${FORCE:-} "
+force=${force//,/ }
+
+# Real ISOs' download URLs, resolved in parallel from the publishers'
+# listings; unresolvable: a fresh value, so the unit runs (and reports the
+# failure).
+# shellcheck disable=SC2016 # expanded by sh
+for unit in "$@"; do
+  case $unit in real-*) inputs "$unit" && printf '%s\n' "${IN[@]}" ;; esac
+done | sed -n 's/^iso://p' | sort -u |
+  xargs -r -P 8 -I{} sh -c 'timeout 60 ci/real-iso/isos.sh "$1" > "$2/iso-$1" 2>/dev/null || echo "unresolved $(date +%s%N)" > "$2/iso-$1"' sh {} "$tmp"
+
+result='{}'
+for unit in "$@"; do
+  inputs "$unit"
+  {
+    echo "salt $SALT"
+    echo "unit $unit"
+    for i in "${IN[@]}"; do
+      v=$(value "$i")
+      echo "$i $v"
+    done
+  } > "$tmp/inputs"
+  key="pass-$unit-$(sha256sum "$tmp/inputs" | cut -c1-20)"
+  if [[ "$force" == *" all "* || "$force" == *" $unit "* ]]; then
+    run=true why="requested"
+  elif grep -qxF "$key" "$passed"; then
+    run=false why="passed with these inputs"
+  elif [ "$HEAVY_UNIT" = 1 ] && [ "$heavy" != 1 ]; then
+    run=false why="heavy: default branch and tags only"
+  else
+    run=true why="inputs changed"
+  fi
+  result=$(jq -c --arg u "$unit" --arg k "$key" --arg w "$why" --argjson r "$run" \
+    '.[$u] = {run: $r, key: $k, why: $w}' <<<"$result")
+done
+
+jq . <<<"$result"
+if [ -n "${GITHUB_OUTPUT:-}" ]; then
+  {
+    echo "run=$(jq -c 'map_values(.run)' <<<"$result")"
+    echo "keys=$(jq -c 'map_values(.key)' <<<"$result")"
+    echo "units=$(jq -c '[to_entries[] | select(.value.run) | .key]' <<<"$result")"
+  } >> "$GITHUB_OUTPUT"
+fi
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  {
+    echo "| Test | Runs | Why |"
+    echo "| --- | --- | --- |"
+    jq -r 'to_entries[] | "| \(.key) | \(if .value.run then "yes" else "no" end) | \(.value.why) |"' <<<"$result"
+  } >> "$GITHUB_STEP_SUMMARY"
+fi
