@@ -31,6 +31,8 @@ let
       mbr ? false,
       # FAT32 data partition instead of exFAT.
       fat32 ? false,
+      # FAT32 ESP (64 MiB) instead of FAT16 (16 MiB).
+      espFat32 ? false,
       # Legacy BIOS (SeaBIOS) instead of UEFI.
       bios ? false,
       # UEFI architecture: x86_64; aarch64 (virt machine, emulated CPU,
@@ -93,7 +95,8 @@ let
       installArgs =
         lib.optionalString (sbVars != null) "--secure-boot --efi-dir ${sb.testBundle}"
         + lib.optionalString mbr " --mbr"
-        + lib.optionalString fat32 " --fs fat32";
+        + lib.optionalString fat32 " --fs fat32"
+        + lib.optionalString espFat32 " --esp-fs fat32";
     in
     pkgs.runCommand "vm-${name}"
       {
@@ -601,14 +604,18 @@ in
     '';
   };
 
-  # The Windows answer file on a FAT32 drive.
+  # The Windows answer file on an all-FAT32 drive (data partition and
+  # ESP, as drives installed before FAT16 ESPs have it).
   vm-fat32-windows-answer = mkTest {
     name = "fat32-windows-answer";
     iso = isos.windowsPayload;
     fat32 = true;
+    espFat32 = true;
     setup = "multiboot put disk.img ${userAnswer} /multiboot/autounattend.xml";
     expect = "MB-PAYLOAD-OK";
-    after = answerChecks;
+    after = answerChecks + ''
+      multiboot check disk.img | grep 'ESP: .* FAT32' > /dev/null
+    '';
   };
 
   # MBR drive: firmware, menu and El Torito as on GPT.

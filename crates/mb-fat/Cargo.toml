@@ -1,6 +1,6 @@
 [package]
 name = "mb-fat"
-description = "FAT32 reader, writer (contiguous allocation) and formatter (no_std)"
+description = "FAT32 reader, writer (contiguous allocation) and formatter; FAT16 volumes written whole (no_std)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

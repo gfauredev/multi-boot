@@ -85,7 +85,7 @@ impl From<mb_fat::Error> for Error {
         use mb_fat::Error as E;
         match e {
             E::Io(e) => Error::Io(e),
-            E::NotFat32 => Error::Unknown,
+            E::NotFat32 | E::NotFat16 => Error::Unknown,
             E::Invalid(s) => Error::Invalid(s),
             E::NotFound => Error::NotFound,
             E::NotADirectory => Error::NotADirectory,

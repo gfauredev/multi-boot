@@ -42,6 +42,7 @@ pub struct Plan {
     pub shrink_to: Option<u64>,
     pub esp_first: u64,
     pub esp_last: u64,
+    pub esp_fs: crate::esp::EspFs,
     /// First block of the first partition, once the plan is applied.
     pub first_part: u64,
     /// Whether the gap before the first partition can take the BIOS loader
@@ -53,6 +54,7 @@ impl Plan {
     pub fn compute(
         dev: &mut impl BlockDevice,
         esp_size: u64,
+        esp_fs: crate::esp::EspFs,
         stage2_sectors: Option<u64>,
     ) -> Result<Self> {
         let bs = u64::from(dev.block_size());
@@ -164,7 +166,10 @@ impl Plan {
             );
         }
 
-        let esp_size = esp_size.max(crate::esp::min_size(dev.block_size()));
+        let esp_size = esp_size.max(crate::esp::min_size(esp_fs, dev.block_size()));
+        if esp_size > crate::esp::max_size(esp_fs) {
+            bail!("ESP too large for {}: use --esp-fs fat32", esp_fs.name());
+        }
         let esp_blocks = esp_size
             .div_ceil(bs)
             .div_ceil(align)
@@ -239,6 +244,7 @@ impl Plan {
             shrink_to,
             esp_first,
             esp_last,
+            esp_fs,
             first_part: first,
             bios_blocker,
         })
@@ -276,10 +282,11 @@ impl Plan {
             );
         }
         s += &format!(
-            "\n  {ESP_NAME:<7} ESP    sectors {:>12}..={:<12} {:>9} MiB (new{})",
+            "\n  {ESP_NAME:<7} ESP    sectors {:>12}..={:<12} {:>9} MiB ({}, new{})",
             self.esp_first,
             self.esp_last,
             mib(self.esp_first, self.esp_last),
+            self.esp_fs.name(),
             if self.shrink_to.is_none() {
                 ", in free space"
             } else {
@@ -325,7 +332,7 @@ impl Plan {
             self.esp_first * bs,
             (self.esp_last + 1 - self.esp_first) * bs,
         );
-        crate::esp::write(dev, start, len, esp_serial, efi)?;
+        crate::esp::write(dev, start, len, esp_serial, self.esp_fs, efi)?;
         if self.data_index.is_none() {
             println!("formatting the new data partition ({})", self.fs);
             dev.write_at(self.data_first * bs, &zero)?;
@@ -698,7 +705,7 @@ mod tests {
     }
 
     fn install(dev: &mut Sparse) -> Plan {
-        let plan = Plan::compute(dev, 64 * MIB, Some(64)).unwrap();
+        let plan = Plan::compute(dev, 64 * MIB, crate::esp::EspFs::Fat32, Some(64)).unwrap();
         plan.apply(dev, &efi(), "MULTIBOOT", &mut Entropy(Some(1)))
             .unwrap();
         plan
@@ -773,7 +780,7 @@ mod tests {
         assert_eq!(d.data.0, M * 512);
         assert!(crate::esp::is_ours(&mut dev, plan.esp_first * 512).unwrap());
         // A second run sees a multiboot drive.
-        assert!(Plan::compute(&mut dev, 64 * MIB, None).is_err());
+        assert!(Plan::compute(&mut dev, 64 * MIB, crate::esp::EspFs::Fat32, None).is_err());
     }
 
     /// Free space for the ESP, not for a data partition worth making next

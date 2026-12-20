@@ -12,11 +12,16 @@
 # A unit's key hashes its inputs (see inputs() below): the Nix store paths
 # of what it builds or runs (which change with any source they depend on),
 # the Git trees of the files it reads, and some values. Once the unit
-# passes, the job saves an empty cache entry under its key
-# (.github/actions/passed); a later run finding that entry (same branch,
-# any branch, or a tag; not another pull request) skips the unit. GitHub
-# evicts cache entries after 7 days unused, so every unit runs at least
-# weekly on a busy repository.
+# passes, the job records it twice (.github/actions/passed): an empty cache
+# entry and an artifact, both named after the key. A later run (of any
+# branch or tag, or of the same pull request; never of a fork) finding
+# either skips the unit:
+# - the cache entries, all listed in one request, are the fast path, but
+#   GitHub evicts them after 7 days unused;
+# - the artifacts last 90 days (the repository's retention) whether used or
+#   not, but take a request per key: looked up only for units still to run
+#   on the default branch and tags (where the long and scheduled tests
+#   run), so that a quiet week does not rerun them.
 #
 # Environment:
 #   FORCE     "all", or units (separated by spaces or commas) to run anyway,
@@ -26,6 +31,7 @@
 #   GH_TOKEN, GITHUB_REPOSITORY, GITHUB_REF: to find passed runs (without
 #             a token, every unit runs: nothing is known to have passed);
 #   DEFAULT_BRANCH (default: asked to GitHub);
+#   RECORDS   1 or 0: look up the artifacts (default: where HEAVY is 1);
 #   SECONDS_PER_TARGET (fuzz-*), PR_DIFF_FILE (mutants-diff: the change's
 #             diff).
 set -euo pipefail
@@ -166,6 +172,16 @@ if [ -z "$heavy" ]; then
 fi
 force=" ${FORCE:-} "
 force=${force//,/ }
+records=${RECORDS:-$heavy}
+[ -n "${GH_TOKEN:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] || records=0
+
+# The creation date of an artifact named KEY made by a run of this
+# repository (not of a fork), if any.
+recorded() { # KEY
+  gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$1&per_page=30" --jq '[.artifacts[]
+    | select(.workflow_run.head_repository_id == .workflow_run.repository_id)
+    | .created_at] | first // empty' 2>/dev/null || true
+}
 
 # Real ISOs' download URLs, resolved in parallel from the publishers'
 # listings; unresolvable: a fresh value, so the unit runs (and reports the
@@ -194,6 +210,8 @@ for unit in "$@"; do
     run=false why="passed with these inputs"
   elif [ "$HEAVY_UNIT" = 1 ] && [ "$heavy" != 1 ]; then
     run=false why="heavy: default branch and tags only"
+  elif [ "$records" = 1 ] && at=$(recorded "$key") && [ -n "$at" ]; then
+    run=false why="passed with these inputs (recorded ${at%%T*})"
   else
     run=true why="inputs changed"
   fi

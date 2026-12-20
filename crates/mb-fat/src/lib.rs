@@ -2,7 +2,8 @@
 //! menus to locate image files on disk), the write operations the host tool
 //! needs (contiguous file creation, directories with long names, deletion)
 //! and a formatter. The same shape as `mb-exfat`, for drives whose data
-//! partition is FAT32 (files of at most 4 GiB − 1 byte).
+//! partition is FAT32 (files of at most 4 GiB − 1 byte). [`fat16`]: small
+//! FAT16 volumes (the EFI system partition), written whole and read back.
 //!
 //! Reference: Microsoft "FAT: General Overview of On-Disk Format" (FAT32
 //! file system specification, 2000) and its long file name extension.
@@ -11,6 +12,7 @@
 
 extern crate alloc;
 
+pub mod fat16;
 mod format;
 #[cfg(test)]
 mod tests;
@@ -48,6 +50,7 @@ const ATTR_LFN: u8 = 0x0F;
 pub enum Error {
     Io(mb_blockdev::Error),
     NotFat32,
+    NotFat16,
     Invalid(&'static str),
     NotFound,
     NotADirectory,
@@ -72,8 +75,10 @@ impl fmt::Display for Error {
         match self {
             Error::Io(e) => write!(f, "{e}"),
             Error::NotFat32 => f.write_str("not a FAT32 volume"),
+            Error::NotFat16 => f.write_str("not a FAT16 volume"),
             Error::TooSmall => f.write_str(
-                "volume too small for FAT32 with this cluster size (65525 clusters needed)",
+                "volume too small for this FAT type and cluster size \
+                 (FAT32: 65525 clusters, FAT16: 4087)",
             ),
             Error::Invalid(s) => write!(f, "corrupt FAT32 volume: {s}"),
             Error::NotFound => f.write_str("no such file or directory"),

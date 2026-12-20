@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use mb_blockdev::{BlockDevice, ReadAt};
+use mb_blockdev::BlockDevice;
 use mb_image::{EnvFacts, plan};
 
 mod embedded {
@@ -97,9 +97,15 @@ struct InstallArgs {
     /// Size of the data partition (e.g. 64G); default: all free space.
     #[arg(long, value_parser = parse_size)]
     data_size: Option<u64>,
-    /// Size of the EFI system partition (raised to the FAT32 minimum if needed).
-    #[arg(long, value_parser = parse_size, default_value = "64M")]
-    esp_size: u64,
+    /// File system of the EFI system partition: fat16 (default, 16 MiB)
+    /// or fat32 (64 MiB, at least 33 MiB; about 260 MiB with 4 KiB
+    /// sectors).
+    #[arg(long, value_enum, default_value_t = esp::EspFs::Fat16)]
+    esp_fs: esp::EspFs,
+    /// Size of the EFI system partition (default: 16M for FAT16, 64M for
+    /// FAT32; raised to the file system's minimum if needed).
+    #[arg(long, value_parser = parse_size)]
+    esp_size: Option<u64>,
     /// Cluster size (e.g. 32K); default depends on the partition size.
     #[arg(long, value_parser = parse_size)]
     cluster_size: Option<u64>,
@@ -578,6 +584,7 @@ fn cmd_install(a: InstallArgs, ss: u32) -> Result<()> {
         mbr,
         fs,
         data_size,
+        esp_fs,
         esp_size,
         cluster_size,
         label,
@@ -608,6 +615,7 @@ fn cmd_install(a: InstallArgs, ss: u32) -> Result<()> {
         drive::REPRODUCIBLE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     let stage2 = bios.as_ref().map(|(_, s)| s.len().div_ceil(512) as u64);
+    let esp_size = esp_size.unwrap_or(esp_fs.default_size());
     enum Action {
         Keep(keep::Plan, String),
         Fresh(drive::Layout, String),
@@ -617,7 +625,14 @@ fn cmd_install(a: InstallArgs, ss: u32) -> Result<()> {
     let action = {
         let mut ro = device::open(&target, false, ss)?;
         if non_destructive {
-            let plan = keep::Plan::compute(&mut ro.dev, esp_size, stage2)?;
+            let plan = keep::Plan::compute(&mut ro.dev, esp_size, esp_fs, stage2)?;
+            let bs = u64::from(ro.dev.block_size());
+            esp::fits(
+                esp_fs,
+                ro.dev.block_size(),
+                (plan.esp_last + 1 - plan.esp_first) * bs,
+                &efi,
+            )?;
             let description = plan.describe(&ro.dev);
             println!("{description}");
             if dry_run {
@@ -637,7 +652,15 @@ fn cmd_install(a: InstallArgs, ss: u32) -> Result<()> {
             }
             Action::Keep(plan, description)
         } else {
-            let layout = drive::Layout::compute(&ro.dev, data_size, esp_size, mbr, fs.into())?;
+            let layout =
+                drive::Layout::compute(&ro.dev, data_size, esp_size, esp_fs, mbr, fs.into())?;
+            let bs = u64::from(ro.dev.block_size());
+            esp::fits(
+                esp_fs,
+                ro.dev.block_size(),
+                (layout.esp_last + 1 - layout.esp_first) * bs,
+                &efi,
+            )?;
             let description = layout.describe(&ro.dev);
             println!("{description}");
             if dry_run {
@@ -766,9 +789,11 @@ fn cmd_update(a: UpdateArgs, ss: u32) -> Result<()> {
             esp.0
         );
     }
-    let mut id = [0u8; 4];
-    t.dev.read_at(esp.0 + 67, &mut id)?;
-    esp::write(&mut t.dev, esp.0, esp.1, u32::from_le_bytes(id), &efi)?;
+    // The same type and serial number (an ESP left without a file system
+    // by an interrupted update: FAT16 if it fits).
+    let fs = esp::rewrite_fs(&mut t.dev, esp.0, esp.1)?;
+    let id = esp::volume_id(&mut t.dev, esp.0)?;
+    esp::write(&mut t.dev, esp.0, esp.1, id, fs, &efi)?;
     println!("updated {} file(s) on the ESP", efi.len());
     let mut lines = vec![format!(
         "ESP updated: {}",

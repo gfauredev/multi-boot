@@ -399,11 +399,17 @@ hashes the test's inputs (the Nix store paths of what it builds or runs, which
 change with any source they are built from; the Git trees of the scripts and
 workflow it reads; the fuzzing time, the pull request's diff, the real ISO's
 current download URL, the latest release for the upgrade test) into a key. Once
-the test passes, `.github/actions/passed` saves an empty cache entry under that
-key, and later runs (of any branch or tag, or of the same pull request) skip the
-test. Each job summary has a table of what ran and why. Cache entries unused for
-7 days are evicted, so a test runs again at least weekly when it otherwise
-would not.
+the test passes, `.github/actions/passed` records it under that key twice, and
+later runs (of any branch or tag, or of the same pull request; never of a fork)
+skip the test if they find either record:
+
+- an empty cache entry: all are listed in one request, but GitHub evicts them
+  after 7 days unused;
+- an artifact: kept 90 days whether used or not, but looked up one request per
+  key, so only for tests still to run on the default branch and tags (where the
+  long and scheduled ones run), and a quiet week does not rerun them.
+
+Each job summary has a table of what ran and why.
 
 Heavy: the power-loss test, `vm-bios-nixos-window`, every real ISO, the Nix
 build for macOS (`e2e.yml`, built from source), the nightly fuzzing and the

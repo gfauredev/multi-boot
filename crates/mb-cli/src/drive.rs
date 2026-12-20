@@ -25,6 +25,7 @@ pub struct Layout {
     pub data_last: u64,
     pub esp_first: u64,
     pub esp_last: u64,
+    pub esp_fs: crate::esp::EspFs,
 }
 
 impl Layout {
@@ -35,6 +36,7 @@ impl Layout {
         dev: &impl BlockDevice,
         data_size: Option<u64>,
         esp_size: u64,
+        esp_fs: crate::esp::EspFs,
         mbr: bool,
         fs: mb_fs::Kind,
     ) -> Result<Self> {
@@ -55,7 +57,10 @@ impl Layout {
         } else {
             Gpt::new(Guid::ZERO, dev.block_size(), dev.num_blocks()).last_usable
         };
-        let esp_size = esp_size.max(crate::esp::min_size(dev.block_size()));
+        let esp_size = esp_size.max(crate::esp::min_size(esp_fs, dev.block_size()));
+        if esp_size > crate::esp::max_size(esp_fs) {
+            bail!("ESP too large for {}: use --esp-fs fat32", esp_fs.name());
+        }
         let esp_blocks = esp_size
             .div_ceil(bs)
             .div_ceil(align)
@@ -101,6 +106,7 @@ impl Layout {
             data_last,
             esp_first,
             esp_last,
+            esp_fs,
         })
     }
 
@@ -110,7 +116,7 @@ impl Layout {
         let free = self.esp_first - self.data_last - 1;
         format!(
             "disk: {} MiB, {}-byte sectors, {}\n  {DATA_NAME:<7} {:<6} sectors {:>12}..={:<12} {:>9} MiB\n  \
-             (free)        {:>9} MiB\n  {ESP_NAME:<7} ESP    sectors {:>12}..={:<12} {:>9} MiB",
+             (free)        {:>9} MiB\n  {ESP_NAME:<7} ESP    sectors {:>12}..={:<12} {:>9} MiB ({})",
             dev.size() / MIB,
             bs,
             if self.mbr { "MBR" } else { "GPT" },
@@ -122,6 +128,7 @@ impl Layout {
             self.esp_first,
             self.esp_last,
             mib(self.esp_first, self.esp_last),
+            self.esp_fs.name(),
         )
     }
 }
@@ -283,7 +290,7 @@ pub fn install(
 
     println!("formatting ESP (FAT)");
     let (esp_start, esp_len) = (l.esp_first * bs, (l.esp_last + 1 - l.esp_first) * bs);
-    crate::esp::write(dev, esp_start, esp_len, rnd.u32(), efi)?;
+    crate::esp::write(dev, esp_start, esp_len, rnd.u32(), l.esp_fs, efi)?;
 
     println!("formatting data partition ({})", l.fs);
     let mut slice = Slice::new(&mut *dev, l.data_first, l.data_last + 1 - l.data_first)?;
@@ -547,7 +554,8 @@ pub fn check(dev: &mut impl BlockDevice, fix: bool) -> Result<()> {
     let ours = is_multiboot(dev, &d)?;
     match d.esp {
         Some((s, l)) => match crate::esp::list_boot(dev, s, l) {
-            Ok(files) => {
+            Ok((fs, files)) => {
+                println!("ESP: {} MiB, {}", l / MIB, fs.name());
                 for (n, sz) in files {
                     println!("ESP: EFI/BOOT/{n} ({sz} bytes)");
                 }

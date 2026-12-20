@@ -1,5 +1,7 @@
-# Records that a test unit passed with the inputs its key hashes (ci/plan.sh):
-# an empty cache entry under the key, so later runs skip the unit.
+# Records that a test unit passed with the inputs its key hashes (ci/plan.sh),
+# so later runs skip the unit: an empty cache entry under the key (listed
+# cheaply, evicted after 7 days unused) and an artifact named after it
+# (kept for the repository's artifact retention, 90 days by default).
 name: passed
 description: Mark a test unit as passed (see ci/plan.sh)
 inputs:
@@ -20,3 +22,9 @@ runs:
       with:
         path: ${{ runner.temp }}/passed/marker
         key: ${{ inputs.key }}
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.key }}
+        path: ${{ runner.temp }}/passed/marker
+        retention-days: 90
+        overwrite: true

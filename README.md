@@ -22,7 +22,7 @@ legacy BIOS, **as if each had been written to the drive directly**.
 - GPT or MBR partition table
 - exFAT or FAT32 data partition storing bootable images
 - UEFI and legacy BIOS supported
-  - FAT32 EFI System Partition holding the EFI app
+  - 16 MiB FAT16 EFI System Partition holding the EFI app (FAT32 optional)
   - Disk first sectors holding the BIOS boot code
 - `.iso`, `.img`, `.efi` bootable images supported
   - Linux, BSDs, Windows, MemTest86…
@@ -64,6 +64,15 @@ multiboot install /dev/sdX --mbr      # MBR partition table (older PCs)
 ```bash
 multiboot install /dev/sdX --fs fat32 # FAT32 data partition (defaults to exFAT)
 ```
+
+```bash
+multiboot install /dev/sdX --esp-fs fat32 # 64 MiB FAT32 ESP (defaults to 16 MiB FAT16)
+```
+
+> FAT16 holds the EFI apps (about 1.5 MiB, 5 MiB with Secure Boot); the UEFI
+> specification allows it on removable media. FAT32, for firmware that reads
+> only FAT32, needs at least 33 MiB (about 260 MiB on 4 KiB-sector drives).
+> `--esp-size` sets either size; `update` keeps the ESP's type
 
 ```sh
 multiboot persistence /dev/sdX /isos/ubuntu.iso --size 8G # creates `/persistence/ubuntu.dat`
@@ -273,8 +282,8 @@ deleted, their tags kept.
 - [exFAT file system specification](https://learn.microsoft.com/en-us/windows/win32/fileio/exfat-specification)
   (Microsoft); Microsoft's FAT32 specification, "FAT: General Overview of
   On-Disk Format" (2000, with long file names), and OSDev
-  [FAT](https://wiki.osdev.org/FAT), for FAT32 (the ESP, and the data partition
-  with `--fs fat32`).
+  [FAT](https://wiki.osdev.org/FAT), for FAT16 (the ESP) and FAT32 (the ESP
+  with `--esp-fs fat32`, the data partition with `--fs fat32`).
 - [ECMA-119](https://ecma-international.org/publications-and-standards/standards/ecma-119/)
   (ISO 9660), OSDev [ISO 9660](https://wiki.osdev.org/ISO_9660).
 - ["El Torito" Bootable CD-ROM Format Specification 1.0](https://pdos.csail.mit.edu/6.828/2018/readings/boot-cdrom.pdf),

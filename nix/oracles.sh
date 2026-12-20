@@ -3,8 +3,20 @@
 set -euo pipefail
 mkdir efi && head -c 65536 /dev/zero > efi/BOOTX64.EFI
 # fsck for the data partition, by the install arguments.
-fsck_data() { case "$1" in *fat32*) fsck.fat -n "$2" ;; *) fsck.exfat -n "$2" ;; esac; }
-for spec in "1G:" "3G:--data-size=1G" "256M:--cluster-size=4K" "1G:--fs fat32" "3G:--fs fat32 --data-size=1G" "400M:--fs fat32 --cluster-size=4K"; do
+fsck_data() { case "$1" in fat32 | *"--fs fat32"*) fsck.fat -n "$2" ;; *) fsck.exfat -n "$2" ;; esac; }
+# The ESP, by the install arguments: its FAT type (FAT16 unless
+# --esp-fs fat32), fsck, and its files as mtools reads them.
+check_esp() { # ARGS IMAGE
+  local want=FAT16 at=54
+  case $1 in *"--esp-fs fat32"*) want=FAT32 at=82 ;; esac
+  [ "$(dd if="$2" bs=1 skip=$at count=5 status=none)" = "$want" ] ||
+    { echo "ESP: not $want" >&2; exit 1; }
+  fsck.fat -n "$2"
+  MTOOLS_SKIP_CHECK=1 mlabel -s -i "$2" :: | grep -q '^ Volume label is MBEFI *$'
+  MTOOLS_SKIP_CHECK=1 mtype -i "$2" ::/EFI/BOOT/BOOTX64.EFI | cmp - efi/BOOTX64.EFI
+}
+for spec in "1G:" "3G:--data-size=1G" "256M:--cluster-size=4K" "1G:--fs fat32" "3G:--fs fat32 --data-size=1G" "400M:--fs fat32 --cluster-size=4K" \
+  "1G:--esp-fs fat32" "1G:--esp-size=4M" "3G:--esp-fs fat16 --esp-size=1G"; do
   size=${spec%%:*}; args=${spec#*:}
   rm -f disk.img; truncate -s "$size" disk.img
   # shellcheck disable=SC2086
@@ -22,10 +34,14 @@ for spec in "1G:" "3G:--data-size=1G" "256M:--cluster-size=4K" "1G:--fs fat32" "
   first=$(sgdisk -i 2 disk.img | sed -n 's/^First sector: \([0-9]*\).*/\1/p')
   last=$(sgdisk -i 2 disk.img | sed -n 's/^Last sector: \([0-9]*\).*/\1/p')
   dd if=disk.img of=esp.img bs=512 skip="$first" count=$((last - first + 1)) status=none
-  fsck.fat -n esp.img
+  check_esp "$args" esp.img
+  # An update keeps the ESP's type.
+  multiboot update disk.img --efi-dir efi
+  dd if=disk.img of=esp.img bs=512 skip="$first" count=$((last - first + 1)) status=none
+  check_esp "$args" esp.img
 done
 # MBR drives: checked with sfdisk (util-linux) and the same fsck tools.
-for spec in "1G:--mbr" "3G:--mbr --data-size=1G" "1G:--mbr --fs fat32"; do
+for spec in "1G:--mbr" "3G:--mbr --data-size=1G" "1G:--mbr --fs fat32" "1G:--mbr --esp-fs fat32"; do
   size=${spec%%:*}; args=${spec#*:}
   rm -f disk.img; truncate -s "$size" disk.img
   # shellcheck disable=SC2086
@@ -33,7 +49,7 @@ for spec in "1G:--mbr" "3G:--mbr --data-size=1G" "1G:--mbr --fs fat32"; do
   sfdisk -d disk.img | tee sfdisk.log
   grep -q '^label: dos' sfdisk.log
   case $args in
-  *fat32*) grep -q 'disk.img1 : .*type=c' sfdisk.log ;;
+  *"--fs fat32"*) grep -q 'disk.img1 : .*type=c' sfdisk.log ;;
   *) grep -q 'disk.img1 : .*type=7' sfdisk.log ;;
   esac
   grep -q 'disk.img2 : .*type=ef' sfdisk.log
@@ -45,7 +61,7 @@ for spec in "1G:--mbr" "3G:--mbr --data-size=1G" "1G:--mbr --fs fat32"; do
     dd if=disk.img of=part$n.img bs=512 skip="$start" count="$size" status=none
   done
   fsck_data "$args" part1.img
-  fsck.fat -n part2.img
+  check_esp "$args" part2.img
 done
 # File churn (add/put/rm in many sizes and directories, each one also
 # appending to the boot log), then fsck and the tool's own reading.
@@ -134,7 +150,7 @@ for spec in "gpt exfat 1024 0" "gpt fat32 1024 0" "mbr exfat 1024 0" "mbr fat32 
   if [ "$fs" = exfat ]; then fsck.exfat -n data.img; else fsck.fat -n data.img; fi
   read -r first last < <(nd_part "$table" 2)
   dd if=nd.img of=esp.img bs=512 skip="$first" count=$((last - first + 1)) status=none
-  fsck.fat -n esp.img
+  check_esp "" esp.img
   multiboot cat nd.img /photo.jpg | cmp - photo.jpg
   multiboot add nd.img a.iso --dest /isos
   multiboot list nd.img | grep '/isos/a.iso' > /dev/null
@@ -144,15 +160,21 @@ for spec in "gpt exfat 1024 0" "gpt fat32 1024 0" "mbr exfat 1024 0" "mbr fat32 
   if multiboot install nd.img --non-destructive --yes --efi-dir efi 2>err.txt; then exit 1; fi
   grep -q 'already a multiboot drive' err.txt
 done
-# Refused, and nothing written: files at the end of the partition.
+# Refused, and nothing written: files at the end of the partition, where
+# a 64 MiB FAT32 ESP would go. The 16 MiB FAT16 one fits.
 nd_disk gpt fat32 400 0
 head -c 360000000 /dev/zero > fill.bin
 mcopy -i nd.img@@1M fill.bin ::/fill.bin
 rm fill.bin
 cp nd.img nd-before.img
-if multiboot install nd.img --non-destructive --yes --efi-dir efi 2>err.txt; then exit 1; fi
+if multiboot install nd.img --non-destructive --yes --efi-dir efi --esp-fs fat32 2>err.txt; then exit 1; fi
 grep -q 'not enough free space at the end' err.txt
 cmp nd.img nd-before.img
+multiboot install nd.img --non-destructive --yes --efi-dir efi
+multiboot check nd.img
+read -r first last < <(nd_part gpt 2)
+dd if=nd.img of=esp.img bs=512 skip="$first" count=$((last - first + 1)) status=none
+check_esp "" esp.img
 # Refused: no exFAT or FAT32 partition.
 rm -f nd.img; truncate -s 256M nd.img; sgdisk -n1:2048:0 -t1:8300 nd.img >/dev/null
 if multiboot install nd.img --non-destructive --yes --efi-dir efi 2>err.txt; then exit 1; fi
@@ -223,7 +245,7 @@ rm -f disk.img; truncate -s 300M disk.img
 multiboot install disk.img --yes --seed 7 --efi-dir efi >/dev/null
 mkdir -p big1 big2
 head -c 150000000 /dev/urandom > big1/x.iso
-head -c 250000000 /dev/urandom > big2/x.iso
+head -c 295000000 /dev/urandom > big2/x.iso
 multiboot add disk.img big1/x.iso
 if multiboot add disk.img big2/x.iso --force 2>err.txt; then exit 1; fi
 grep -q 'the old file is kept' err.txt
@@ -235,7 +257,8 @@ rm -f disk.img; truncate -s 512M disk.img
 multiboot install disk.img --yes --seed 2 --efi-dir efi >/dev/null
 multiboot rm disk.img /multiboot/log.txt
 first=$(sgdisk -i 2 disk.img | sed -n 's/^First sector: \([0-9]*\).*/\1/p')
-printf 'OTHER      ' | dd of=disk.img bs=1 seek=$((first * 512 + 71)) conv=notrunc status=none
+# (the FAT16 volume label, at byte 43 of its boot sector)
+printf 'OTHER      ' | dd of=disk.img bs=1 seek=$((first * 512 + 43)) conv=notrunc status=none
 cp disk.img before.img
 for cmd in "update disk.img --efi-dir efi" "put disk.img config.json /x.json" "rm disk.img /x" \
   "add disk.img a.iso" "logs disk.img --clear" "persistence disk.img /isos/a.iso"; do

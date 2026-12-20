@@ -7,6 +7,7 @@ use clap::Parser;
 use mb_blockdev::{FileDevice, ReadAt};
 
 use super::{Cli, drive, parse_label, parse_size, run};
+use crate::esp::EspFs;
 
 /// `run` sets process-wide flags (`--any-drive`, reproducible mode): one
 /// command at a time.
@@ -765,17 +766,57 @@ fn refusals() {
 fn layout_and_config_errors() {
     use mb_blockdev::RamDevice;
     let dev = RamDevice::zeroed(512, 256 * MIB / 512);
-    let l = drive::Layout::compute(&dev, None, 64 * MIB, false, mb_fs::Kind::ExFat).unwrap();
+    let l = drive::Layout::compute(
+        &dev,
+        None,
+        64 * MIB,
+        EspFs::Fat32,
+        false,
+        mb_fs::Kind::ExFat,
+    )
+    .unwrap();
     assert!(l.describe(&dev).contains("GPT"));
-    let l =
-        drive::Layout::compute(&dev, Some(64 * MIB), 64 * MIB, true, mb_fs::Kind::Fat32).unwrap();
+    let l = drive::Layout::compute(
+        &dev,
+        Some(64 * MIB),
+        64 * MIB,
+        EspFs::Fat32,
+        true,
+        mb_fs::Kind::Fat32,
+    )
+    .unwrap();
     assert_eq!(l.data_last + 1 - l.data_first, 64 * MIB / 512);
     assert!(l.describe(&dev).contains("MBR"));
     let odd = RamDevice::zeroed(2 << 20, 4);
-    assert!(drive::Layout::compute(&odd, None, 0, false, mb_fs::Kind::ExFat).is_err());
+    assert!(
+        drive::Layout::compute(&odd, None, 0, EspFs::Fat16, false, mb_fs::Kind::ExFat).is_err()
+    );
     let tiny = RamDevice::zeroed(512, 2048);
-    assert!(drive::Layout::compute(&tiny, None, 0, true, mb_fs::Kind::ExFat).is_err());
-    assert!(drive::Layout::compute(&dev, None, 1 << 40, false, mb_fs::Kind::ExFat).is_err());
+    assert!(
+        drive::Layout::compute(&tiny, None, 0, EspFs::Fat16, true, mb_fs::Kind::ExFat).is_err()
+    );
+    assert!(
+        drive::Layout::compute(&dev, None, 1 << 40, EspFs::Fat16, false, mb_fs::Kind::ExFat)
+            .is_err()
+    );
+    // FAT16 (default): 16 MiB at the end, 1 MiB aligned; no more than 2 GiB.
+    let l = drive::Layout::compute(
+        &dev,
+        None,
+        16 * MIB,
+        EspFs::Fat16,
+        false,
+        mb_fs::Kind::ExFat,
+    )
+    .unwrap();
+    // (plus the unaligned tail before the backup GPT)
+    assert!((16 * MIB..17 * MIB).contains(&((l.esp_last + 1 - l.esp_first) * 512)));
+    assert!(l.describe(&dev).contains("(FAT16)"));
+    let big = RamDevice::zeroed(512, 8 << 30 >> 9);
+    assert!(
+        drive::Layout::compute(&big, None, 3 << 30, EspFs::Fat16, false, mb_fs::Kind::ExFat)
+            .is_err()
+    );
 
     // A protective MBR without a disk signature gets one, once.
     let mut dev = RamDevice::zeroed(512, 256 * MIB / 512);
