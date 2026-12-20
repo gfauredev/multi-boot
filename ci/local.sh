@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs this repository's tests on your own machine: the same builds, boot
-# tests and real-ISO runs as CI (.github/workflows/), with results kept in
+# tests and real-image runs as CI (.github/workflows/), with results kept in
 # one directory. See docs/TESTING.md.
 #
 # Usage: ci/local.sh COMMAND [ARGS]    (ci/local.sh help for the list)
@@ -9,7 +9,7 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 dir=${MB_TEST_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/multiboot-tests}
 sys=x86_64-linux
-jobs_file=$repo/ci/real-iso/jobs.txt
+jobs_file=$repo/ci/real-image/jobs.txt
 
 if [ -t 1 ]; then
   bold=$'\e[1m' red=$'\e[31m' green=$'\e[32m' yellow=$'\e[33m' off=$'\e[0m'
@@ -27,21 +27,23 @@ usage() {
 Usage: ci/local.sh COMMAND [ARGS]
 
   doctor             check this machine (KVM, Nix, disk space, sudo)
-  list               list the boot tests and real-ISO jobs
+  list               list the boot tests and real-image jobs
   check              build everything, lint, unit tests, oracles (CI's build job)
   coverage           combined line coverage: unit tests, oracles, power loss and the
                      CLI's end-to-end tests (on a loop device too: sudo; --no-device skips it)
   vm [TEST...]       QEMU/KVM boot tests (default: all); --again reruns passed ones;
                      --tcg emulates the CPU in software (no /dev/kvm needed, 10-50x slower)
-  iso NAME [EXP]     boot one real ISO (EXP: bios, secure-boot, ...); options:
-                       --iso FILE       use this ISO instead of downloading
-                       --kind K         linux | bsd | tool | windows (for --iso outside the catalogue)
+  image NAME [EXP]   boot one real image (EXP: bios, secure-boot, ...); options:
+                       --file FILE      use this image (ISO, disk image, EFI application)
+                                        instead of downloading
+                       --kind K         linux | bsd | tool | windows (for --file outside the catalogue)
                        --view gtk|vnc   show the VM while it runs
                        --interactive    you drive the VM (no key presses, no time limit)
                        --limit SECONDS  stop after this long
-                       --refresh        download the ISO again
-  isos [SET...]      run several real-ISO jobs one after the other; SET: all (default),
+                       --refresh        download the image again
+  images [SET...]    run several real-image jobs one after the other; SET: all (default),
                      linux (every non-Windows job), windows, bios, secure-boot, uefi, or job names (win10-bios)
+                     (iso, isos and --iso: former names, still accepted)
   ci                 check, then vm (everything CI runs on each push)
   results            summarize the latest results
   pack               archive the results (logs, screenshots) into one .tar.gz to share
@@ -58,9 +60,9 @@ vm_tests() {
     tr -d '[]"' | tr ',' '\n' | grep '^vm-'
 }
 
-# Real-ISO jobs of the CI matrix, one "NAME EXPERIMENT" per line (the
+# Real-image jobs of the CI matrix, one "NAME EXPERIMENT" per line (the
 # plain UEFI job has experiment "uefi").
-iso_jobs() {
+image_jobs() {
   awk '!/^#/ && NF { print $1, $2 }' "$jobs_file"
 }
 
@@ -101,8 +103,8 @@ cmd_doctor() {
     bad "/dev/kvm not accessible: sudo usermod -aG kvm $USER, then log in again"; fail=1
   fi
   mem=$(awk '/MemTotal/ { print int($2 / 1048576) }' /proc/meminfo)
-  if [ "$mem" -ge 8 ]; then ok "${mem} GiB RAM"; else warn "${mem} GiB RAM: real-ISO VMs take 4 GiB"; fi
-  ok "$(nproc) CPUs (real-ISO VMs use all of them)"
+  if [ "$mem" -ge 8 ]; then ok "${mem} GiB RAM"; else warn "${mem} GiB RAM: real-image VMs take 4 GiB"; fi
+  ok "$(nproc) CPUs (real-image VMs use all of them)"
 
   say "Nix"
   if ! command -v nix >/dev/null; then
@@ -150,7 +152,7 @@ cmd_doctor() {
   elif [ "$avail" -ge 25 ]; then
     warn "${avail} GiB free: enough for Linux ISOs; a Windows run needs ~40 GiB (ISO, stick, target)"
   else
-    warn "${avail} GiB free: real-ISO runs need 10-40 GiB each (MB_TEST_DIR elsewhere?)"
+    warn "${avail} GiB free: real-image runs need 10-40 GiB each (MB_TEST_DIR elsewhere?)"
   fi
   return $fail
 }
@@ -158,9 +160,9 @@ cmd_doctor() {
 cmd_list() {
   say "boot tests (ci/local.sh vm TEST...; nix/vm-tests.nix)"
   vm_tests | sed 's/^/  /'
-  say "real-ISO jobs (ci/local.sh iso NAME [EXPERIMENT]; ci/real-iso/jobs.txt)"
-  iso_jobs | awk '{ printf "  %-20s %s\n", $1, $2 }'
-  echo "  (the experiment gap-window, and any NAME with --iso FILE --kind K, also work)"
+  say "real-image jobs (ci/local.sh image NAME [EXPERIMENT]; ci/real-image/jobs.txt)"
+  image_jobs | awk '{ printf "  %-20s %s\n", $1, $2 }'
+  echo "  (the experiment gap-window, and any NAME with --file FILE --kind K, also work)"
 }
 
 cmd_check() {
@@ -236,20 +238,22 @@ cmd_vm() {
   [ ${#failed[@]} = 0 ]
 }
 
-run_iso() { # NAME EXPERIMENT [run.sh environment...]
+run_image() { # NAME EXPERIMENT [run.sh environment...]
   local name=$1 exp=$2 job logf rc
   shift 2
   [ "$exp" != uefi ] || exp=""
   job=$name${exp:+-$exp}
-  mkdir -p "$dir/real-iso" "$dir/logs"
+  mkdir -p "$dir/real-image" "$dir/logs"
   logf=$dir/logs/real-$job.log
-  say "real ISO $job (log: $logf)"
+  say "real image $job (log: $logf)"
   set +e
-  env WORK="$dir/real-iso" ISO_CACHE="$dir/isos" "$@" \
-    "$repo/ci/real-iso/run.sh" "$name" ${exp:+"$exp"} 2>&1 | tee "$logf"
+  # Downloads: images/ (isos/ before the rename: moved once).
+  [ ! -d "$dir/isos" ] || [ -e "$dir/images" ] || mv "$dir/isos" "$dir/images"
+  env WORK="$dir/real-image" IMAGE_CACHE="$dir/images" "$@" \
+    "$repo/ci/real-image/run.sh" "$name" ${exp:+"$exp"} 2>&1 | tee "$logf"
   rc=${PIPESTATUS[0]}
   set -e
-  echo "  results: $dir/real-iso/$job/out (summary.txt, screenshots in shots/)"
+  echo "  results: $dir/real-image/$job/out (summary.txt, screenshots in shots/)"
   return "$rc"
 }
 
@@ -257,29 +261,29 @@ is_windows() { # NAME [KIND]
   [ "${2:-}" = windows ] || { [ -z "${2:-}" ] && [[ $1 == win* ]]; }
 }
 
-cmd_iso() {
+cmd_image() {
   local name="" exp="" envs=() kind="" refresh=""
   while [ $# -gt 0 ]; do
     case $1 in
-      --iso) envs+=("ISO_FILE=$(realpath "${2:?--iso needs a file}")"); shift ;;
+      --file | --iso) envs+=("IMAGE_FILE=$(realpath "${2:?$1 needs a file}")"); shift ;;
       --kind) kind=${2:?--kind needs linux, bsd, tool or windows}; envs+=("KIND=$kind"); shift ;;
       --view) envs+=("VIEW=${2:?--view needs gtk or vnc}"); shift ;;
       --interactive) envs+=(INTERACTIVE=1) ;;
       --limit) envs+=("LIMIT=${2:?--limit needs seconds}"); shift ;;
       --refresh) refresh=1 ;;
-      -*) die "iso: unknown option $1" ;;
-      *) if [ -z "$name" ]; then name=$1; elif [ -z "$exp" ]; then exp=$1; else die "iso: too many arguments"; fi ;;
+      -*) die "image: unknown option $1" ;;
+      *) if [ -z "$name" ]; then name=$1; elif [ -z "$exp" ]; then exp=$1; else die "image: too many arguments"; fi ;;
     esac
     shift
   done
-  [ -n "$name" ] || die "iso: which ISO? (ci/local.sh list)"
+  [ -n "$name" ] || die "image: which image? (ci/local.sh list)"
   need_kvm
-  [ -z "$refresh" ] || rm -f "$dir/isos/$name".{iso,img,efi} "$dir/isos/$name".{iso,img,efi}.url
+  [ -z "$refresh" ] || rm -f "$dir/images/$name".{iso,img,efi} "$dir/images/$name".{iso,img,efi}.url
   ! is_windows "$name" "$kind" || sudo_keepalive
-  run_iso "$name" "${exp:-uefi}" "${envs[@]}"
+  run_image "$name" "${exp:-uefi}" "${envs[@]}"
 }
 
-cmd_isos() {
+cmd_images() {
   local sets=("$@") jobs=() name exp s want results=() rc
   [ ${#sets[@]} -gt 0 ] || sets=(all)
   while read -r name exp; do
@@ -294,17 +298,17 @@ cmd_isos() {
       esac
     done
     [ -z "$want" ] || jobs+=("$name $exp")
-  done < <(iso_jobs)
-  [ ${#jobs[@]} -gt 0 ] || die "isos: no job matches ${sets[*]} (ci/local.sh list)"
+  done < <(image_jobs)
+  [ ${#jobs[@]} -gt 0 ] || die "images: no job matches ${sets[*]} (ci/local.sh list)"
   need_kvm
   printf '%s\n' "${jobs[@]}" | grep -q '^win' && sudo_keepalive
-  say "${#jobs[@]} real-ISO jobs: $(printf '%s, ' "${jobs[@]}" | sed 's/, $//')"
+  say "${#jobs[@]} real-image jobs: $(printf '%s, ' "${jobs[@]}" | sed 's/, $//')"
   for j in "${jobs[@]}"; do
     # shellcheck disable=SC2086 # "NAME EXPERIMENT"
-    if run_iso $j; then rc=PASS; else rc=FAIL; fi
+    if run_image $j; then rc=PASS; else rc=FAIL; fi
     results+=("$rc  $j")
   done
-  say "real ISOs"
+  say "real images"
   printf '  %s\n' "${results[@]}"
   ! printf '%s\n' "${results[@]}" | grep -q '^FAIL'
 }
@@ -321,8 +325,8 @@ cmd_results() {
     s=$(basename "$d" .log)
     [ -e "$dir/vm/$s" ] || printf '  %sFAIL%s  %s (%s)\n' "$red" "$off" "$s" "$d"
   done
-  say "real ISOs ($dir/real-iso/*/out)"
-  for d in "$dir"/real-iso/*/out/summary.txt; do
+  say "real images ($dir/real-image/*/out)"
+  for d in "$dir"/real-image/*/out/summary.txt; do
     [ -e "$d" ] || continue
     printf '  %s  (%s)\n' "$(head -n 1 "$d" | sed 's/^=== SUMMARY: //')" "$(date -r "$d" '+%F %R')"
   done
@@ -337,7 +341,7 @@ cmd_pack() {
     cd "$dir"
     shopt -s nullglob
     paths=()
-    for p in logs real-iso/*/out vm/*; do [ ! -e "$p" ] || paths+=("$p"); done
+    for p in logs real-image/*/out vm/*; do [ ! -e "$p" ] || paths+=("$p"); done
     [ ${#paths[@]} -gt 0 ] || die "no results in $dir yet"
     tar --exclude='*.img' --exclude='*.iso' -czhf "$f" "${paths[@]}"
   )
@@ -352,8 +356,8 @@ case $cmd in
   check) cmd_check ;;
   coverage) cmd_coverage "$@" ;;
   vm) cmd_vm "$@" ;;
-  iso) cmd_iso "$@" ;;
-  isos) cmd_isos "$@" ;;
+  image | iso) cmd_image "$@" ;;
+  images | isos) cmd_images "$@" ;;
   ci) cmd_check && cmd_vm ;;
   results) cmd_results ;;
   pack) cmd_pack ;;

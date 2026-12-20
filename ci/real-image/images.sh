@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Catalogue of real, unmodified images used by ci/real-iso/run.sh.
-# Usage: isos.sh NAME  ->  prints "KIND URL [member=GLOB] [ext=EXT] [sha256=HEX]"
+# Catalogue of real, unmodified images used by ci/real-image/run.sh.
+# Usage: images.sh NAME  ->  prints "KIND URL [member=GLOB] [ext=EXT] [sha256=HEX]"
 #   KIND: linux | bsd | tool (booted until DHCP or a known screen, see
 #         run.sh) | windows (unattended Setup);
 #   URL: the image, or a .zip, .bz2 or .xz holding it;
@@ -15,7 +15,7 @@ latest() { # URL REGEX -> newest matching file name in a directory listing
   curl -fsSL "$1" | grep -oE "$2" | sort -uV | tail -n 1
 }
 
-case "${1:?usage: isos.sh NAME}" in
+case "${1:?usage: images.sh NAME}" in
 arch)
   echo "linux https://geo.mirror.pkgbuild.com/iso/latest/archlinux-x86_64.iso" ;;
 ubuntu-server)
@@ -38,7 +38,7 @@ debian-live)
 nixos)
   # Minimal installer of the newest NixOS release (YY.05 or YY.11) whose
   # channel exists; the channel's "latest" link redirects to the versioned
-  # file (so ISO_CACHE notices new builds).
+  # file (so IMAGE_CACHE notices new builds).
   y=$(date -u +%y)
   for v in "$y.11" "$y.05" "$((10#$y - 1)).11" "$((10#$y - 1)).05"; do
     url=$(curl -fsS -o /dev/null -w '%{redirect_url}' \
@@ -54,9 +54,13 @@ almalinux)
   base=$rel$v/isos/x86_64/
   echo "linux $base$(latest "$base" "AlmaLinux-$v\\.[0-9]+-x86_64-boot\\.iso")" ;;
 opensuse-tumbleweed)
-  # Network installer (linuxrc, then YaST) of the newest snapshot.
+  # Network installer (linuxrc, then YaST) of the newest snapshot. Only
+  # that one is kept, so a snapshot named here can be gone by the time it
+  # is downloaded: the download goes through the Current alias, the
+  # snapshot in the fragment (IMAGE_CACHE and ci/plan.sh notice a new one).
   base=https://download.opensuse.org/tumbleweed/iso/
-  echo "linux $base$(latest $base 'openSUSE-Tumbleweed-NET-x86_64-Snapshot[0-9]+-Media\.iso')" ;;
+  snap=$(latest $base 'openSUSE-Tumbleweed-NET-x86_64-Snapshot[0-9]+-Media\.iso' | grep -oE 'Snapshot[0-9]+')
+  echo "linux ${base}openSUSE-Tumbleweed-NET-x86_64-Current.iso#$snap" ;;
 rocky)
   # Boot ISO (Anaconda, network install) of the newest major release.
   rel=https://download.rockylinux.org/pub/rocky/
@@ -72,7 +76,7 @@ freebsd)
   echo "bsd $rel$v/$f sha256=$sum" ;;
 hirens-bootcd-pe)
   # Hiren's BootCD PE (Windows PE with tools): one URL for every version,
-  # so the version goes in the URL's fragment (ISO_CACHE then notices a new
+  # so the version goes in the URL's fragment (IMAGE_CACHE then notices a new
   # one); the checksum is the download page's.
   page=$(curl -fsSL https://www.hirensbootcd.org/download/)
   v=$(grep -oE 'v[0-9]+\.[0-9]+(\.[0-9]+)?\.iso' <<<"$page" | head -n 1)
@@ -130,16 +134,20 @@ void)
   sum=$(curl -fsSL ${base}sha256sum.txt | sed -n "s/^SHA256 ($f) = \([0-9a-f]*\)$/\1/p")
   echo "linux $base$f sha256=$sum" ;;
 tails)
-  # The ISO (hybrid; live-boot finds its medium) named by Tails' own update
-  # description, with its checksum.
+  # The USB image (GPT, one EFI system partition; live-boot finds its
+  # medium) named by Tails' own update description, with its checksum. Not
+  # the ISO: its only El Torito entry is isolinux's (BIOS only).
   json=$(curl -fsSL https://tails.net/install/v2/Tails/amd64/stable/latest.json | tr -d ' \n')
-  entry=$(grep -oE '"sha256":"[0-9a-f]{64}","size":[0-9]+,"url":"[^"]*\.iso"' <<<"$json" | head -n 1)
+  entry=$(grep -oE '"sha256":"[0-9a-f]{64}","size":[0-9]+,"url":"[^"]*\.img"' <<<"$json" | head -n 1)
   url=${entry##*\"url\":\"} url=${url%\"}
   echo "linux $url sha256=$(grep -oE '[0-9a-f]{64}' <<<"$entry")" ;;
 kali)
-  # Live ISO (hybrid, Debian live-boot) of the current release.
+  # Installer ISO (hybrid, debian-installer) of the current release. The
+  # live ISO is published as a torrent only (no web seed): not
+  # downloadable here. The closing quote of the listing's href: not the
+  # .iso.torrent files.
   base=https://cdimage.kali.org/current/
-  f=$(latest $base 'kali-linux-[0-9.]+[a-z]?-live-amd64\.iso')
+  f=$(latest $base 'kali-linux-[0-9.]+[a-z]?-installer-amd64\.iso"' | tr -d '"')
   sum=$(curl -fsSL ${base}SHA256SUMS | awk -v f="$f" '$2 == f { print $1 }')
   echo "linux $base$f sha256=$sum" ;;
 pop-os)
@@ -171,5 +179,5 @@ winserver2025)
   # answer file installs image 1 (Standard, Server Core).
   echo "windows https://go.microsoft.com/fwlink/?linkid=2293312&clcid=0x409&culture=en-us&country=US" ;;
 *)
-  echo "unknown ISO: $1" >&2; exit 2 ;;
+  echo "unknown image: $1" >&2; exit 2 ;;
 esac

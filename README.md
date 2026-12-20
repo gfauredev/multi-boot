@@ -181,7 +181,7 @@ ci/local.sh ci            # what CI runs on every push (~30-60 min the first tim
 ```
 
 ```bash
-ci/local.sh iso win11 bios   # one real ISO: Windows 11 Setup under legacy BIOS
+ci/local.sh image win11 bios # one real image: Windows 11 Setup under legacy BIOS
 ```
 
 ```bash

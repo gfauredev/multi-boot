@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Boots one real, unmodified image (ISO, disk image or EFI application; see
-# isos.sh) from a multiboot drive under QEMU/KVM + OVMF and decides whether
+# images.sh) from a multiboot drive under QEMU/KVM + OVMF and decides whether
 # it reached its own environment:
 #   linux, bsd, tool: the booted system came up far enough to ask for a
 #            DHCP lease (only an OS does that; the NIC has no option ROM, so
@@ -13,14 +13,14 @@
 #            reboot). The test's answer file is the user answer file that
 #            multiboot merges; a FAT drive holds diagnostics and Setup logs.
 # Screenshots are taken periodically and OCR'd for the report.
-# Usage: ci/real-iso/run.sh NAME [EXPERIMENT]   (needs /dev/kvm, nix, and
+# Usage: ci/real-image/run.sh NAME [EXPERIMENT]   (needs /dev/kvm, nix, and
 #        sudo, unless run as root, for the Windows disk check)
 # Environment (ci/local.sh sets these for local runs, see docs/TESTING.md):
-#   WORK         scratch directory (default /mnt/real-iso)
-#   ISO_FILE     boot this image instead of downloading NAME's
-#   KIND         linux | bsd | tool | windows, for an ISO_FILE whose NAME
-#                isos.sh lacks
-#   ISO_CACHE    keep downloads in this directory and reuse them
+#   WORK         scratch directory (default /mnt/real-image)
+#   IMAGE_FILE     boot this image instead of downloading NAME's
+#   KIND         linux | bsd | tool | windows, for an IMAGE_FILE whose NAME
+#                images.sh lacks
+#   IMAGE_CACHE    keep downloads in this directory and reuse them
 #   VIEW         gtk | vnc: show the VM (vnc: 127.0.0.1:5900+VNC_DISPLAY)
 #   INTERACTIVE  1: no key presses and no verdict until the VM stops (you
 #                drive it; implies VIEW=gtk unless VIEW is set)
@@ -28,6 +28,9 @@
 #                18000 for Windows)
 # shellcheck disable=SC2054 # commas are QEMU option syntax
 set -euo pipefail
+# Their names before the rename (ISO_FILE, ISO_CACHE), still accepted.
+IMAGE_FILE=${IMAGE_FILE:-${ISO_FILE:-}}
+IMAGE_CACHE=${IMAGE_CACHE:-${ISO_CACHE:-}}
 name=${1:?usage: run.sh NAME [EXPERIMENT]}
 # Experiments (diagnostic variants, not product behaviour):
 #   gap-window: also write the ISO raw into free space after the exFAT
@@ -48,27 +51,27 @@ name=${1:?usage: run.sh NAME [EXPERIMENT]}
 experiment=${2:-}
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
-work=${WORK:-/mnt/real-iso}/$name${experiment:+-$experiment}
+work=${WORK:-/mnt/real-image}/$name${experiment:+-$experiment}
 out=$work/out
 mkdir -p "$out/shots"
 cd "$work"
 
 log() { echo "[$(date +%T)] $*"; }
 
-if [ -n "${ISO_FILE:-}" ]; then
-  [ -f "$ISO_FILE" ] || { echo "ISO_FILE $ISO_FILE: no such file" >&2; exit 2; }
-  ISO_FILE=$(realpath "$ISO_FILE")
-  kind=${KIND:-$("$here/isos.sh" "$name" 2>/dev/null | cut -d' ' -f1 || true)}
-  url="local file $ISO_FILE"
+if [ -n "${IMAGE_FILE:-}" ]; then
+  [ -f "$IMAGE_FILE" ] || { echo "IMAGE_FILE $IMAGE_FILE: no such file" >&2; exit 2; }
+  IMAGE_FILE=$(realpath "$IMAGE_FILE")
+  kind=${KIND:-$("$here/images.sh" "$name" 2>/dev/null | cut -d' ' -f1 || true)}
+  url="local file $IMAGE_FILE"
   extra=""
 else
-  read -r kind url extra < <("$here/isos.sh" "$name") || true
+  read -r kind url extra < <("$here/images.sh" "$name") || true
 fi
 case $kind in linux | bsd | tool | windows) ;; *)
-  echo "$name: unknown ISO (see ci/real-iso/isos.sh; with ISO_FILE, set KIND=linux|bsd|tool|windows)" >&2
+  echo "$name: unknown image (see ci/real-image/images.sh; with IMAGE_FILE, set KIND=linux|bsd|tool|windows)" >&2
   exit 2 ;;
 esac
-# Archive member and image type (isos.sh's key=value fields).
+# Archive member and image type (images.sh's key=value fields).
 member="" ext="" sha256=""
 for kv in $extra; do
   case $kv in
@@ -79,7 +82,7 @@ for kv in $extra; do
 done
 # The URL without query or fragment (curl sends no fragment).
 path=${url%%[?#]*}
-src=${ISO_FILE:-$path}
+src=${IMAGE_FILE:-$path}
 src=${src%.bz2}
 src=${src%.xz}
 if [ -z "$ext" ]; then
@@ -95,7 +98,7 @@ interactive=${INTERACTIVE:-}
 [ -z "$interactive" ] || VIEW=${VIEW:-gtk}
 sudo=sudo
 [ "$(id -u)" != 0 ] || sudo=""
-tools=$(nix build --no-link --print-out-paths "$repo#real-iso-tools")
+tools=$(nix build --no-link --print-out-paths "$repo#real-image-tools")
 cli=$(nix build --no-link --print-out-paths "$repo#cli")
 if [ "$experiment" = secure-boot ]; then
   ovmf=$(nix build --no-link --print-out-paths "$repo#ovmf-sb")
@@ -117,11 +120,21 @@ fi
 export PATH="$cli/bin:$tools/bin:$PATH"
 df -h "$work"
 
-[ -n "${ISO_FILE:-}" ] || log "downloading $url (unless cached)"
+[ -n "${IMAGE_FILE:-}" ] || log "downloading $url (unless cached)"
 # Downloads the image to $1, unpacking it if the URL is an archive.
 fetch() {
-  local dl=$1.download
-  curl -fL --retry 5 --retry-delay 10 --no-progress-meter -o "$dl" "$url"
+  local dl=$1.download rc tries=0
+  rm -f "$dl"
+  # A transfer cut off midway (curl 18: partial file, 56: receive error,
+  # 92: HTTP/2 stream error) resumes where it stopped; curl's own --retry
+  # retries only transient errors before any data.
+  until curl -fL --retry 5 --retry-delay 10 --no-progress-meter -C - -o "$dl" "$url"; do
+    rc=$?
+    tries=$((tries + 1))
+    case $rc in 18 | 56 | 92) [ $tries -lt 5 ] || exit $rc ;; *) exit $rc ;; esac
+    log "download cut off (curl $rc) after $(($(stat -c %s "$dl" 2>/dev/null || echo 0) >> 20)) MiB: resuming"
+    sleep 10
+  done
   sha256sum "$dl" | sed "s|$dl|${path##*/}|" >"$out/sha256-download.txt"
   if [ -n "$sha256" ] && ! grep -q "^$sha256 " "$out/sha256-download.txt"; then
     echo "${path##*/}: SHA-256 $(cut -d' ' -f1 "$out/sha256-download.txt"), the publisher's is $sha256" >&2
@@ -148,12 +161,12 @@ fetch() {
   esac
 }
 rm -f "$img"
-if [ -n "${ISO_FILE:-}" ]; then
-  log "using $ISO_FILE"
-  ln -s "$ISO_FILE" "$img"
-elif [ -n "${ISO_CACHE:-}" ]; then
-  mkdir -p "$ISO_CACHE"
-  cached=$ISO_CACHE/$img
+if [ -n "${IMAGE_FILE:-}" ]; then
+  log "using $IMAGE_FILE"
+  ln -s "$IMAGE_FILE" "$img"
+elif [ -n "${IMAGE_CACHE:-}" ]; then
+  mkdir -p "$IMAGE_CACHE"
+  cached=$IMAGE_CACHE/$img
   # A new release (another URL) replaces the cached file.
   if [ -s "$cached" ] && [ "$(cat "$cached.url" 2>/dev/null)" = "$url" ]; then
     log "using the cached $cached"
@@ -232,7 +245,7 @@ serial_enter=""
 extra_fail=""
 [ "$kind" != windows ] || press_key=1
 case $name in
-debian-netinst) enter_until=150 ;;
+debian-netinst | kali) enter_until=150 ;;
 # Its test screen (the inverted title bar reads poorly).
 memtest86plus*) pass_re='Memtest86\+|Testing: *[0-9.]+ ?[KMG]B|Test #[0-9]+ \[' ;;
 # boot> and the loader's menu start on their own; a key press would stop
@@ -403,6 +416,13 @@ while kill -0 $qpid 2>/dev/null; do
       verdict=PASS reason="its own screen after $t s ($(grep -m 1 -iE "$pass_re" ocr.txt | cut -c1-80))"
       break
     fi
+    # Windows Boot Manager's menu (Windows Server: "Windows Setup [EMS
+    # Enabled]"): its countdown stops at the first key press, such as the
+    # ones for "Press any key to boot from CD or DVD"; Enter starts Setup.
+    if [ "$kind" = windows ] && grep -qi 'Choose an operating system to start' ocr.txt 2>/dev/null; then
+      log "Windows Boot Manager menu after $t s: pressing Enter"
+      mon "sendkey ret"
+    fi
     cur_ocr=$(cat ocr.txt 2>/dev/null || true)
     # Windows Setup's progress page barely changes on screen (the answer
     # file's console window covers the percentage): writes to the target
@@ -468,9 +488,12 @@ if [ "$kind" = windows ]; then
     sleep 1
     for p in "$loop"p*; do
       # The kernel, read by path (its PE header), or listed: ntfsls alone
-      # missed it after win10 installs whose logs below say they completed.
+      # missed it after win10 installs whose logs below say they completed;
+      # ntfscat alone after win11 and Windows Server 2025 ones. grep reads
+      # the whole listing (no -q): stopping at the match would end ntfsls
+      # with SIGPIPE, and pipefail would make the match a failure.
       if [ "$($sudo "$tools/bin/ntfscat" "$p" Windows/System32/ntoskrnl.exe 2>/dev/null | head -c 2)" = MZ ] ||
-        $sudo "$tools/bin/ntfsls" -p /Windows/System32 "$p" 2>/dev/null | grep -qix 'ntoskrnl.exe'; then
+        $sudo "$tools/bin/ntfsls" -p /Windows/System32 "$p" 2>/dev/null | grep -ix 'ntoskrnl.exe' >/dev/null; then
         verdict=PASS reason="Setup applied the image to the target disk ($p) and rebooted after $elapsed s"
       fi
       # Setup's logs, wherever they ended up on the target disk.
@@ -485,8 +508,12 @@ if [ "$kind" = windows ]; then
     done
     $sudo "$tools/bin/sgdisk" -p "$loop" >"$out/target-partitions.txt" 2>&1 || true
     $sudo losetup -d "$loop"
-    # Setup's own word, in its logs on the target disk.
-    if [ -z "$verdict" ] && grep -qa 'Setup has completed phase 2' "$out"/target-* 2>/dev/null; then
+    # Setup's own word, in its logs on the target disk: the older engine's
+    # (Windows 10), or the newer one's end of its install phase (Windows 11
+    # 24H2, Windows Server 2025), after which it asks for the reboot.
+    if [ -z "$verdict" ] &&
+      grep -qaE 'Setup has completed phase 2|Setup phase change: \[SetupPhaseInstall\] -> \[SetupPhasePostFinalize\]' \
+        "$out"/target-* 2>/dev/null; then
       verdict=PASS reason="Setup completed its Windows PE phase (image applied, its log on the target disk) and rebooted after $elapsed s"
     fi
     [ -n "$verdict" ] || verdict=FAIL reason="QEMU exited after $elapsed s without Windows on the target disk"

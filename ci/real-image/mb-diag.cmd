@@ -1,7 +1,7 @@
 @echo off
 rem Runs inside Windows Setup (WinPE) from the answer drive, started by an
 rem asynchronous command of the answer file: records what Setup can see of
-rem the boot medium, for the real-ISO test report, then keeps copying
+rem the boot medium, for the real-image test report, then keeps copying
 rem Setup's logs (mb-logcopy.cmd).
 set OUT=%1\diag.txt
 echo == drives holding Windows setup sources> %OUT%

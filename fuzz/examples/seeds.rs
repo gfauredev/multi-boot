@@ -182,8 +182,8 @@ fn main() {
     save(
         dir,
         "answer",
-        "real-iso",
-        include_bytes!("../../ci/real-iso/autounattend.xml"),
+        "real-image",
+        include_bytes!("../../ci/real-image/autounattend.xml"),
     );
     save(
         dir,

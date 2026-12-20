@@ -101,14 +101,14 @@ inputs() {
       "value:diff=$(sha256sum < "${PR_DIFF_FILE:-/dev/null}" | cut -c1-16)") ;;
   mutants-shard-*) HEAVY_UNIT=1 IN+=("${rust[@]}" git:.github/workflows/mutants.yml) ;;
   real-*)
-    # Real ISOs: from minutes to hours; the ISO's current download URL
+    # Real images: from minutes to hours; the image's current download URL
     # (which names its version) is an input.
     HEAVY_UNIT=1
     local id=${1#real-} name
-    name=$(awk -v id="$id" '!/^#/ && NF { e = ($2 == "uefi" ? "" : "-" $2); if ($1 e == id) print $1 }' ci/real-iso/jobs.txt)
-    [ -n "$name" ] || { echo "unknown real-ISO job: $id" >&2; exit 2; }
-    IN+=(git:ci/real-iso git:.github/workflows/real-isos.yml "iso:$name"
-      "nix:packages.$linux.real-iso-tools" "nix:packages.$linux.cli" "nix:packages.$linux.ovmf"
+    name=$(awk -v id="$id" '!/^#/ && NF { e = ($2 == "uefi" ? "" : "-" $2); if ($1 e == id) print $1 }' ci/real-image/jobs.txt)
+    [ -n "$name" ] || { echo "unknown real-image job: $id" >&2; exit 2; }
+    IN+=(git:ci/real-image git:.github/workflows/real-images.yml "image:$name"
+      "nix:packages.$linux.real-image-tools" "nix:packages.$linux.cli" "nix:packages.$linux.ovmf"
       "nix:packages.$linux.ovmf-sb" "nix:packages.$linux.ovmf-sb-vars-mok"
       "nix:packages.$linux.sb-test-bundle") ;;
   release-dry-run)
@@ -146,7 +146,7 @@ value() { # INPUT -> its current value
     else
       echo none
     fi ;;
-  iso:*) cat "$tmp/iso-${1#iso:}" ;;
+  image:*) cat "$tmp/image-${1#image:}" ;;
   esac
 }
 
@@ -194,14 +194,14 @@ recorded() { # KEY
   echo "$at"
 }
 
-# Real ISOs' download URLs, resolved in parallel from the publishers'
+# Real images' download URLs, resolved in parallel from the publishers'
 # listings; unresolvable: a fresh value, so the unit runs (and reports the
 # failure).
 # shellcheck disable=SC2016 # expanded by sh
 for unit in "$@"; do
   case $unit in real-*) inputs "$unit" && printf '%s\n' "${IN[@]}" ;; esac
-done | sed -n 's/^iso://p' | sort -u |
-  xargs -r -P 8 -I{} sh -c 'timeout 60 ci/real-iso/isos.sh "$1" > "$2/iso-$1" 2>/dev/null || echo "unresolved $(date +%s%N)" > "$2/iso-$1"' sh {} "$tmp"
+done | sed -n 's/^image://p' | sort -u |
+  xargs -r -P 8 -I{} sh -c 'timeout 60 ci/real-image/images.sh "$1" > "$2/image-$1" 2>/dev/null || echo "unresolved $(date +%s%N)" > "$2/image-$1"' sh {} "$tmp"
 
 result='{}'
 for unit in "$@"; do

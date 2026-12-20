@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Unattended Windows Setup for the real-ISO boot test. It only drives
+<!-- Unattended Windows Setup for the real-image boot test. It only drives
      Setup; the ISO itself is unmodified. Disk 0 is the empty SATA target
      disk (the multiboot stick and the diagnostics drive are USB).
      It is the user answer file (/multiboot/autounattend.xml on the stick):

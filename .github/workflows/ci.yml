@@ -17,21 +17,22 @@
 #      coverage report (unit tests, oracles, power loss and the CLI's
 #      end-to-end tests on Linux, ci/coverage-combined.sh; informational,
 #      heavy)
-#   6. real ISOs (.github/workflows/real-isos.yml): every one on the
+#   6. real images (.github/workflows/real-images.yml): every one on the
 #      default branch and for release tags; elsewhere only those a commit
-#      message tag asks for ("[real-iso: ...]", ci/real-iso/plan.sh)
+#      message tag asks for ("[real-image: ...]", ci/real-image/plan.sh)
 #   7. release dry run (.github/workflows/package.yml): every release
 #      asset built and tested on Linux, macOS and Windows, then a draft
 #      release created, checked and deleted, when what it packages changed;
-#      none for pull requests. Releases themselves are published by cd.yml,
+#      none for pull requests. It starts once 80% of the real images in
+#      scope passed (ci/real-image/gate.sh), not once the slowest ended. Releases themselves are published by cd.yml,
 #      for SemVer tags only, which runs this workflow first.
 #
 # Every test (each step of the checks job, each boot test, each end-to-end,
-# fuzzing, real-ISO and packaging job) runs only if its inputs changed since
+# fuzzing, real-image and packaging job) runs only if its inputs changed since
 # it last passed (ci/plan.sh: the Nix store paths and Git trees it depends
 # on; .github/actions/passed records a pass), and the heavy ones (more than
 # ~10 minutes: the power-loss test, the combined coverage, the longest boot
-# test, real ISOs, the macOS Nix build, long fuzzing) only on the default
+# test, real images, the macOS Nix build, long fuzzing) only on the default
 # branch and for tags.
 # The job summaries list what ran and why. A manual run can force units:
 # "all", or names (e.g. "power-loss vm-bios-nixos-window").
@@ -305,21 +306,47 @@ jobs:
       seconds: 60
       force: ${{ inputs.run || '' }}
 
-  real-isos:
-    name: real ISOs
+  real-images:
+    name: real images
     needs: [checks, vm]
     # Also when no boot test had to run.
     if: ${{ !cancelled() && !contains(needs.*.result, 'failure') }}
-    uses: ./.github/workflows/real-isos.yml
+    uses: ./.github/workflows/real-images.yml
     with:
-      # Every ISO on the default branch and for tags; elsewhere, those a
+      # Every image on the default branch and for tags; elsewhere, those a
       # commit message tag names.
       scope: ${{ (github.event_name != 'pull_request' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/'))) && 'all' || 'tagged' }}
       force: ${{ inputs.run || '' }}
 
+  # Passes once 80% of the real images in scope passed (some take hours),
+  # fails once that is out of reach: what the release dry run waits for.
+  # Where the dry run does not run, neither does this.
+  real-images-80:
+    name: real images (80% passed)
+    needs: [checks, vm]
+    if: ${{ github.event_name != 'pull_request' && github.ref_type != 'tag' && !cancelled() && !contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: |
+            extra-substituters = https://gfauredev.cachix.org
+            extra-trusted-public-keys = gfauredev.cachix.org-1:mGOZ5I0bDVatgwLhbuTasIiWpVjgCyMFjfIZEPjmQfM=
+      - name: Wait for 80% of the real images
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          MSG: ${{ github.event.head_commit.message }}
+          # As the real-image workflow decides (its scope and planner).
+          SCOPE: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || 'tagged' }}
+          HEAVY: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && '' || '1' }}
+        run: ci/real-image/gate.sh "$SCOPE"
+
   package:
     name: release dry run
-    needs: [checks, vm, power-loss, e2e, real-isos]
+    needs: [checks, vm, power-loss, e2e, real-images-80]
     # Not for pull requests (it creates a draft release), nor for tags
     # (cd.yml makes the real release).
     if: ${{ github.event_name != 'pull_request' && github.ref_type != 'tag' && !cancelled() && !contains(needs.*.result, 'failure') }}

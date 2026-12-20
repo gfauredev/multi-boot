@@ -1,7 +1,7 @@
-# Real-ISO jobs, one per line: NAME (ci/real-iso/isos.sh) and EXPERIMENT
-# (ci/real-iso/run.sh; "uefi" for the plain UEFI boot). CI runs them all on
+# Real-image jobs, one per line: NAME (ci/real-image/images.sh) and EXPERIMENT
+# (ci/real-image/run.sh; "uefi" for the plain UEFI boot). CI runs them all on
 # the default branch and one picked at random elsewhere
-# (.github/workflows/real-isos.yml); ci/local.sh runs them on your machine.
+# (.github/workflows/real-images.yml); ci/local.sh runs them on your machine.
 arch                 uefi
 ubuntu-server        uefi
 ubuntu-desktop       uefi
@@ -20,6 +20,8 @@ opnsense-img         uefi
 freebsd              uefi
 rocky                uefi
 hirens-bootcd-pe     uefi
+# Known to fail: Proxmox VE's installer looks for its ISO on whole disks
+# only (/sys/block/*, never a partition such as multiboot's window).
 proxmox-ve           uefi
 truenas              uefi
 alpine               uefi

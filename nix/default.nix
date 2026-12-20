@@ -226,7 +226,7 @@ in
     efi-ia32 = efi.i686;
   }
   # Linux only: the static CLI, test images, firmware, Secure Boot signing
-  # (sbsigntool) and the real-ISO tools (KVM).
+  # (sbsigntool) and the real-image tools (KVM).
   // lib.optionalAttrs isLinux {
     cli-static = cliStatic;
     test-iso-payload = testIsos.payload;
@@ -242,9 +242,9 @@ in
     sb-test-bundle = sb.testBundle;
     ovmf-sb = sb.ovmf;
     ovmf-sb-vars-mok = sb.vars.mok;
-    # Tools for ci/real-iso/run.sh (boots real downloaded ISOs; not hermetic).
-    real-iso-tools = pkgs.buildEnv {
-      name = "real-iso-tools";
+    # Tools for ci/real-image/run.sh (boots real downloaded ISOs; not hermetic).
+    real-image-tools = pkgs.buildEnv {
+      name = "real-image-tools";
       paths = with pkgs; [
         qemu_kvm
         (tesseract.override { enableLanguages = [ "eng" ]; })
