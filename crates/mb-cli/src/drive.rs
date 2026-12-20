@@ -436,11 +436,14 @@ pub fn add_file<D: BlockDevice>(
         .context("source has no file name")?
         .to_string_lossy()
         .to_string();
-    let mut f = std::fs::File::open(src).with_context(|| format!("opening {}", src.display()))?;
-    let meta = f.metadata()?;
-    if !meta.is_file() {
+    // Checked before opening: Windows refuses to open a directory
+    // ("Access is denied").
+    let opening = || format!("opening {}", src.display());
+    if !std::fs::metadata(src).with_context(opening)?.is_file() {
         bail!("{} is not a regular file", src.display());
     }
+    let mut f = std::fs::File::open(src).with_context(opening)?;
+    let meta = f.metadata()?;
     let size = meta.len();
     if size > fs.kind().max_file_size() {
         bail!(

@@ -134,7 +134,7 @@ value() { # INPUT -> its current value
   value:*) echo "${1#value:}" ;;
   release:latest)
     if [ -n "${GH_TOKEN:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
-      gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || echo none
+      gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name // "none"' 2>/dev/null || echo none
     else
       echo none
     fi ;;
