@@ -18,8 +18,7 @@
 Boot any image copied to a drive as if each had been written to it directly.
 Ventoy alternative but smaller scope, pure Rust, and Nix reproducible build.
 
-- GPT or MBR partition table
-- exFAT or FAT32 bootable images storage
+- Linux, macOS, Windows simple CLI
 - UEFI and legacy BIOS support
   - 16 MiB FAT16 EFI System Partition holding the EFI app
   - Disk first sectors holding the BIOS boot code
@@ -27,7 +26,8 @@ Ventoy alternative but smaller scope, pure Rust, and Nix reproducible build.
   - Linux, BSDs, Windows, MemTest86…
   - El Torito diskette images (FreeDOS…)
 - Secure Boot support (with one custom key enrolled into EFI firmware)
-- Linux, macOS, Windows simple CLI
+- GPT or MBR partition table
+- exFAT or FAT32 bootable images storage
 - Auto persistence support for Debian, Arch Linux, some derivatives
 
 ## Usage
@@ -93,14 +93,11 @@ Configuration options to configure in the `/multiboot/config.json` file of the
 ## Secure Boot
 
 First install an EFI bundle to the drive, either (by default) signed by this
-project’s [maintainer](https://github.com/gfauredev) or by your own key.
+project’s [maintainer](https://github.com/gfauredev) or by your own key (see
+[below](#sign-a-bundle-with-your-own-key)).
 
 ```bash
 multiboot install /dev/sdX --secure-boot  # signed by this project’s maintiainer key
-```
-
-```bash
-nix run .#sign-bundle -- ~/sb-keys/key.pem ~/sb-keys/cert.pem ./sb-bundle # your custom signed bundle, see below how to create it
 ```
 
 On the first boot of **multiboot** on a specific machine, shim does not know its
@@ -120,6 +117,10 @@ Trusts only what you signed, rather than the release's key.
 
 ```bash
 nix run .#sb-keygen -- ~/sb-keys     # key.pem (keep it secure), cert.pem, cert.der
+```
+
+```bash
+nix run .#sign-bundle -- ~/sb-keys/key.pem ~/sb-keys/cert.pem ./sb-bundle # your custom signed bundle, see below how to create it
 ```
 
 ```bash
