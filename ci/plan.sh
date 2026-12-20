@@ -134,7 +134,10 @@ value() { # INPUT -> its current value
   value:*) echo "${1#value:}" ;;
   release:latest)
     if [ -n "${GH_TOKEN:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
-      gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name // "none"' 2>/dev/null || echo none
+      # A 404 (no release) prints its JSON body on stdout.
+      local tag
+      tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null) || tag=none
+      echo "$tag"
     else
       echo none
     fi ;;
@@ -177,10 +180,13 @@ records=${RECORDS:-$heavy}
 
 # The creation date of an artifact named KEY made by a run of this
 # repository (not of a fork), if any.
+# On an error, gh prints the response body on stdout: nothing is recorded.
 recorded() { # KEY
-  gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$1&per_page=30" --jq '[.artifacts[]
+  local at
+  at=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$1&per_page=30" --jq '[.artifacts[]
     | select(.workflow_run.head_repository_id == .workflow_run.repository_id)
-    | .created_at] | first // empty' 2>/dev/null || true
+    | .created_at] | first // empty' 2>/dev/null) || return 0
+  echo "$at"
 }
 
 # Real ISOs' download URLs, resolved in parallel from the publishers'

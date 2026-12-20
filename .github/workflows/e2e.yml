@@ -96,8 +96,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name // empty' 2>/dev/null || true)
-          if [ -z "$tag" ]; then
+          # A 404 (no release) prints its JSON body on stdout: go by the status.
+          if ! tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null) || [ -z "$tag" ]; then
             echo "::notice title=upgrade test::no release yet: nothing to upgrade from"
             exit 0
           fi
