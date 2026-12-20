@@ -64,6 +64,25 @@ fn write_at(f: &File, mut buf: &[u8], mut pos: u64) -> std::io::Result<()> {
     Ok(())
 }
 
+// macOS: File::sync_data is fcntl(F_FULLFSYNC), which raw disk nodes
+// (/dev/rdiskN) refuse with ENOTTY; plain fsync(2) works on them (their
+// writes are not buffered by the kernel anyway).
+#[cfg(target_os = "macos")]
+fn sync(f: &File) -> std::io::Result<()> {
+    const ENOTTY: i32 = 25;
+    const ENOTSUP: i32 = 45;
+    match f.sync_data() {
+        Err(e) if matches!(e.raw_os_error(), Some(ENOTTY | ENOTSUP)) => {
+            rustix::fs::fsync(f).map_err(Into::into)
+        }
+        r => r,
+    }
+}
+#[cfg(not(target_os = "macos"))]
+fn sync(f: &File) -> std::io::Result<()> {
+    f.sync_data()
+}
+
 fn io(e: std::io::Error) -> Error {
     Error::Io(i64::from(e.raw_os_error().unwrap_or(-1)))
 }
@@ -87,7 +106,7 @@ impl BlockDevice for FileDevice {
         write_at(&self.file, buf, lba * u64::from(self.block_size)).map_err(io)
     }
     fn flush(&mut self) -> Result<()> {
-        self.file.sync_data().map_err(io)
+        sync(&self.file).map_err(io)
     }
     fn read_only(&self) -> bool {
         self.read_only

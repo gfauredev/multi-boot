@@ -286,6 +286,9 @@ jobs:
           $err = & $mb install "\\.\PhysicalDrive$sys" --yes 2>&1 | Out-String
           if ($LASTEXITCODE -eq 0 -or $err -notmatch 'running system') { throw "system disk not refused: $err" }
           Dismount-DiskImage -ImagePath $vhd
+          # The refusal above set $LASTEXITCODE, with which the step would
+          # end.
+          $global:LASTEXITCODE = 0
 
   publish:
     needs: [linux, macos, windows]

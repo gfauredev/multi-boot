@@ -10,6 +10,10 @@ std = []
 
 [dependencies]
 
+# FileDevice's flush on raw disk nodes (std only).
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix.workspace = true
+
 [dev-dependencies]
 proptest.workspace = true
 
