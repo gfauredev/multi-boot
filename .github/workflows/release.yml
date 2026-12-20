@@ -39,7 +39,7 @@ jobs:
       mode: ${{ steps.mode.outputs.mode }}
       version: ${{ steps.build.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Mode
@@ -56,7 +56,7 @@ jobs:
           else
             echo "mode=skip" >> "$GITHUB_OUTPUT"
           fi
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
         if: steps.mode.outputs.mode != 'skip'
         with:
           extra_nix_config: |
@@ -84,12 +84,12 @@ jobs:
       - name: Test the Windows build (Wine)
         if: steps.mode.outputs.mode != 'skip'
         run: nix build -L --no-link .#checks.x86_64-linux.windows-cli
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: steps.mode.outputs.mode != 'skip'
         with:
           name: payloads
           path: payloads
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: steps.mode.outputs.mode != 'skip'
         with:
           name: testdata
@@ -151,7 +151,7 @@ jobs:
             run check "$img"
           fi
           flatpak uninstall --user -y --noninteractive io.github.gfauredev.multiboot
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: steps.mode.outputs.mode != 'skip'
         with:
           name: assets-linux
@@ -164,12 +164,12 @@ jobs:
     env:
       VERSION: ${{ needs.linux.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: payloads
           path: payloads
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: testdata
           path: testdata
@@ -221,7 +221,7 @@ jobs:
           root=$(diskutil info / | awk -F: '/Part of Whole/ {gsub(/ /, "", $2); print "/dev/" $2}')
           if sudo "$mb" install "$root" --yes 2>err.txt; then exit 1; fi
           grep -q 'holds the running system' err.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: assets-macos
           path: assets
@@ -236,11 +236,11 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: assets-linux
           path: assets
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: testdata
           path: testdata
@@ -299,7 +299,7 @@ jobs:
       VERSION: ${{ needs.linux.outputs.version }}
       MODE: ${{ needs.linux.outputs.mode }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: assets-*
           path: assets
@@ -373,14 +373,14 @@ jobs:
           fi
       - name: Free disk space
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-      - uses: actions/checkout@v5
-      - uses: cachix/install-nix-action@v31
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
         with:
           extra_nix_config: |
             system-features = nixos-test benchmark big-parallel kvm
       # Substitutes from the cache and authenticates `cachix push`; the
       # pushes below are explicit.
-      - uses: cachix/cachix-action@v16
+      - uses: cachix/cachix-action@v18
         with:
           name: gfauredev
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
