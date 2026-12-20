@@ -440,7 +440,7 @@ in
   };
 
   # A high-density screen (a 3:2 laptop panel): the menu draws its own,
-  # larger text (mb-efi's con.rs), mirrored to the serial console, and
+  # larger text (mb-efi's console.rs), mirrored to the serial console, and
   # gives the screen back before the loader starts.
   vm-hidpi-payload = mkTest {
     name = "hidpi-payload";

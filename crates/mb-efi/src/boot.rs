@@ -138,7 +138,7 @@ fn boot_file(ctx: &mut Ctx, i: usize) -> Result<(), String> {
     drop(data);
     log::info!("starting {path}");
     crate::journal::flush();
-    crate::con::release();
+    crate::console::release();
     bs::start_image(h).map_err(|e| format!("{path} exited with {:?}", e.status()))
 }
 
@@ -453,7 +453,7 @@ pub fn boot(ctx: &mut Ctx, i: usize) -> Result<(), String> {
                 log::info!("starting {BOOT_FILE}");
                 // Control may never come back: persist everything now.
                 crate::journal::flush();
-                crate::con::release();
+                crate::console::release();
                 result =
                     bs::start_image(h).map_err(|e| format!("loader exited with {:?}", e.status()));
                 break;

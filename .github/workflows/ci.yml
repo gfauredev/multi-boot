@@ -16,14 +16,14 @@
 #   6. real ISOs (.github/workflows/real-isos.yml): every one on the
 #      default branch and for release tags; elsewhere only those a commit
 #      message tag asks for ("[real-iso: ...]", ci/real-iso/plan.sh)
-#   7. release (.github/workflows/release.yml): published when a SemVer tag
-#      (vX.Y.Z or vX.Y.Z-PRE, naming Cargo.toml's version, see
-#      ci/version.sh) is pushed, with the Nix build pushed to Cachix and old
-#      releases pruned; a dry run on branches changing the packaging; none
-#      for pull requests.
+#   7. release dry run (.github/workflows/package.yml): every release
+#      asset built and tested on Linux, macOS and Windows, then a draft
+#      release created, checked and deleted, when what it packages changed;
+#      none for pull requests. Releases themselves are published by cd.yml,
+#      for SemVer tags only, which runs this workflow first.
 #
 # Every test (each step of the checks job, each boot test, each end-to-end,
-# fuzzing, real-ISO and release job) runs only if its inputs changed since
+# fuzzing, real-ISO and packaging job) runs only if its inputs changed since
 # it last passed (ci/plan.sh: the Nix store paths and Git trees it depends
 # on; .github/actions/passed records a pass), and the heavy ones (more than
 # ~10 minutes: the power-loss test, the longest boot test, real ISOs, the
@@ -32,13 +32,20 @@
 # "all", or names (e.g. "power-loss vm-bios-nixos-window").
 on:
   push:
-    # Ignored for tag pushes (GitHub evaluates no path filter for tags).
+    # Branches only: a tag runs this workflow through cd.yml.
+    branches: ['**']
     paths-ignore: ['**.md', 'docs/**']
   pull_request:
   workflow_dispatch:
     inputs:
       run:
         description: 'Tests to run even if they passed with the same inputs (heavy ones included): "all", or names (see ci/plan.sh)'
+        type: string
+        default: ''
+  # From cd.yml, for a release tag.
+  workflow_call:
+    inputs:
+      run:
         type: string
         default: ''
 
@@ -68,7 +75,10 @@ jobs:
             system-features = nixos-test benchmark big-parallel kvm
             extra-substituters = https://gfauredev.cachix.org
             extra-trusted-public-keys = gfauredev.cachix.org-1:mGOZ5I0bDVatgwLhbuTasIiWpVjgCyMFjfIZEPjmQfM=
-      # Before anything long: a release tag must name Cargo.toml's version.
+      # Before anything long: every path checks out on Windows and macOS,
+      # and a release tag names Cargo.toml's version.
+      - name: Portable paths
+        run: ci/portable-paths.sh
       - name: Version
         env:
           TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
@@ -246,14 +256,15 @@ jobs:
       scope: ${{ (github.event_name != 'pull_request' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/'))) && 'all' || 'tagged' }}
       force: ${{ inputs.run || '' }}
 
-  release:
-    name: release
+  package:
+    name: release dry run
     needs: [checks, vm, e2e, real-isos]
-    if: ${{ github.event_name != 'pull_request' && !cancelled() && !contains(needs.*.result, 'failure') }}
+    # Not for pull requests (it creates a draft release), nor for tags
+    # (cd.yml makes the real release).
+    if: ${{ github.event_name != 'pull_request' && github.ref_type != 'tag' && !cancelled() && !contains(needs.*.result, 'failure') }}
     permissions:
       contents: write
       actions: read
-    uses: ./.github/workflows/release.yml
+    uses: ./.github/workflows/package.yml
     with:
       force: ${{ inputs.run || '' }}
-    secrets: inherit

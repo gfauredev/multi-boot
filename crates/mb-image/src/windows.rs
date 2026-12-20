@@ -74,6 +74,9 @@ publicKeyToken=\"31bf3856ad364e35\" language=\"neutral\" versionScope=\"nonSxS\"
     )
 }
 
+/// The longest XML declaration accepted in a user's answer file (bytes).
+const DECLARATION_MAX: usize = 1024;
+
 /// The temporary answer file: ours alone, or the user's with our command.
 pub fn answer_file(user: Option<&str>, nonce: u64) -> Result<String, &'static str> {
     let head =
@@ -87,12 +90,16 @@ pub fn answer_file(user: Option<&str>, nonce: u64) -> Result<String, &'static st
         ));
     };
     let merged = merge(user, nonce)?;
-    // Keep the XML declaration first (even if preceded by whitespace).
+    // Keep the XML declaration first (even if preceded by whitespace). It
+    // holds no markup and is short, so that the marker stays within the
+    // part `is_ours` reads.
     let trimmed = merged.trim_start();
     Ok(match trimmed.strip_prefix("<?xml") {
         Some(rest) => match rest.find("?>") {
-            Some(i) => format!("<?xml{}?>\n{head}{}", &rest[..i], &rest[i + 2..]),
-            None => return Err("malformed XML declaration"),
+            Some(i) if i <= DECLARATION_MAX && !rest[..i].contains(['<', '>']) => {
+                format!("<?xml{}?>\n{head}{}", &rest[..i], &rest[i + 2..])
+            }
+            _ => return Err("malformed XML declaration"),
         },
         None => format!("{head}{merged}"),
     })
@@ -576,6 +583,22 @@ mod tests {
         let u = r#"<unattend><settings pass="windowsPE"><component name="Microsoft-Windows-Setup"><UserData/></component></settings></unattend>"#;
         let a = answer_file(Some(u), 2).unwrap();
         assert!(a.contains("<UserData/><RunSynchronous><RunSynchronousCommand"));
+    }
+
+    #[test]
+    fn declaration_keeps_the_marker_readable() {
+        let body = "<unattend xmlns=\"urn:schemas-microsoft-com:unattend\"></unattend>";
+        // A declaration closed only by a later one (fuzzing found it).
+        let user = format!(
+            "<?xml version=\"1{}{body}<?xml version=\"1.0\"?>",
+            " ".repeat(5000)
+        );
+        assert!(answer_file(Some(&user), 7).is_err());
+        let long = format!("<?xml version=\"1.0\"{}?>{body}", " ".repeat(5000));
+        assert!(answer_file(Some(&long), 7).is_err());
+        let ok = answer_file(Some(&format!("  <?xml version=\"1.0\"?>\n{body}")), 7).unwrap();
+        assert!(ok.starts_with("<?xml version=\"1.0\"?>\n<!-- multiboot"));
+        assert!(is_answer_for(ok.as_bytes(), 7));
     }
 
     #[test]

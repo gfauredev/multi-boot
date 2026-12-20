@@ -209,6 +209,12 @@ mod os {
         let swaps = std::fs::read_to_string("/proc/swaps").unwrap_or_default();
         for (id, what) in in_use(&mounts, &swaps) {
             if let Some((_, name)) = tree.iter().find(|(t, _)| *t == id) {
+                if what.ends_with(" mounted on /") {
+                    bail!(
+                        "{} holds the running system: {name} ({what})",
+                        path.display()
+                    );
+                }
                 bail!(
                     "{} is in use: {name} ({what}); unmount it first",
                     path.display()

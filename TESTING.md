@@ -380,11 +380,16 @@ stage starting only once the previous one passed:
    `[real-iso: secure-boot]`, `[real-iso: bios]`, `[real-iso: all]` or a job id
    (`[real-iso: nixos]`, `[real-iso: win11-bios]`; several add up). A manual run
    of `real ISOs` takes any set of jobs;
-7. release (`.github/workflows/release.yml`): published for a pushed SemVer tag
-   naming `Cargo.toml`'s version (README, Releasing), which also pushes every
-   package and the development shell to the `gfauredev` Cachix cache (secret
-   `CACHIX_AUTH_TOKEN`) and deletes old releases (`ci/release-prune.sh`); a dry
-   run elsewhere when what it packages changed; it needs every test.
+7. release dry run (`.github/workflows/package.yml`): every asset built and
+   tested on Linux, macOS and Windows, then a draft release created, checked and
+   deleted, when what it packages changed; never for pull requests.
+
+Releases are published by `.github/workflows/cd.yml`, run only for a pushed
+SemVer tag naming `Cargo.toml`'s version (README, Releasing): the whole `ci`
+workflow first (what already passed with the same inputs is skipped), then
+`package.yml` publishing the release, then every package and the development
+shell pushed to the `gfauredev` Cachix cache (secret `CACHIX_AUTH_TOKEN`) and
+old releases deleted (`ci/release-prune.sh`).
 
 Apart from the pipeline: fuzzing for ten minutes per target every night
 (`fuzz.yml`), and mutation testing (`.github/workflows/mutants.yml`) of a pull

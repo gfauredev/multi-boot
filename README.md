@@ -203,7 +203,8 @@ ci/local.sh doctor           # then: ci/local.sh ci, ci/local.sh iso win11 bios,
 
 The version lives in `Cargo.toml` (`[workspace.package]`); `ci/version.sh`
 copies it to `Cargo.lock` and the AppStream metainfo. A pushed SemVer tag naming
-it releases it, once the whole pipeline (every real ISO included) passes:
+it releases it (`.github/workflows/cd.yml`, run only for such tags), once the
+whole pipeline (every real ISO included) passes for it:
 
 ```bash
 ci/version.sh bump minor     # or: ci/version.sh set 1.2.0; ci/version.sh check

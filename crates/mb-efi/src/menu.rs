@@ -35,7 +35,7 @@ fn default_index(ctx: &Ctx) -> usize {
 }
 
 fn draw(ctx: &Ctx, sel: usize, countdown: Option<u32>) {
-    crate::con::clear();
+    crate::console::clear();
     println!("multiboot: select an image (Up/Down, Enter; Esc returns to the firmware)\n");
     for (i, e) in ctx.images.iter().enumerate() {
         let mark = if i == sel { '>' } else { ' ' };

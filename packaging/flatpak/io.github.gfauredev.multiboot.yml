@@ -1,6 +1,6 @@
 # Flatpak of the multiboot command-line tool. The program itself is built
 # reproducibly by Nix (`nix build .#cli-static`, a static binary embedding
-# the UEFI apps); .github/workflows/release.yml puts it, and the Secure Boot
+# the UEFI apps); .github/workflows/package.yml puts it, and the Secure Boot
 # bundle when the release is signed, in ./dist before running flatpak-builder.
 #
 #   flatpak run io.github.gfauredev.multiboot install /dev/sdX

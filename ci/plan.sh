@@ -108,7 +108,7 @@ inputs() {
       "nix:packages.$linux.sb-test-bundle") ;;
   release-dry-run)
     IN+=(git:packaging git:nix "${rust[@]}" git:flake.nix git:flake.lock
-      git:.github/workflows/release.yml git:ci/version.sh git:ci/release-prune.sh git:ci/e2e) ;;
+      git:.github/workflows/package.yml git:ci/version.sh git:ci/e2e) ;;
   *) echo "unknown unit: $1" >&2; exit 2 ;;
   esac
 }

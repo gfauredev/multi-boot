@@ -1,0 +1,134 @@
+# Continuous delivery: a release for every pushed SemVer tag vX.Y.Z
+# (vX.Y.Z-PRE: a pre-release) naming Cargo.toml's version (set it with
+# `ci/version.sh set X.Y.Z`, commit, then
+# `git tag vX.Y.Z && git push origin vX.Y.Z`):
+#   1. the whole ci workflow, for the tag: what already passed with the same
+#      inputs (on the default branch, typically) is skipped, and every real
+#      ISO and heavy test runs if it has not;
+#   2. the release (package.yml): every asset built and tested on Linux,
+#      macOS and Windows, then published as an immutable release;
+#   3. old releases deleted (ci/release-prune.sh: the newest of each of the
+#      last 8 major versions, of the last 4 minor versions, and the last 2
+#      releases are kept), and the Nix build (every package and the
+#      development shell, of x86_64-linux and of macOS on Apple silicon)
+#      pushed to the gfauredev Cachix cache (secret CACHIX_AUTH_TOKEN).
+# Nothing else triggers it; branches get a dry run of step 2 from ci.yml.
+on:
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: ci
+    # contents: write for ci.yml's release dry run, which never runs for a
+    # tag but whose permissions are checked anyway.
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: release
+    needs: ci
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/package.yml
+    with:
+      publish: true
+    secrets:
+      MB_SB_KEY: ${{ secrets.MB_SB_KEY }}
+      MB_SB_CERT: ${{ secrets.MB_SB_CERT }}
+
+  prune:
+    name: delete old releases
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Prune
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ci/release-prune.sh --self-test
+          ci/release-prune.sh | tee -a "$GITHUB_STEP_SUMMARY"
+
+  cachix:
+    name: push the Nix build to Cachix
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Token
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: |
+          if [ -z "$CACHIX_AUTH_TOKEN" ]; then
+            echo "::error title=Cachix::the CACHIX_AUTH_TOKEN secret is not set: nothing can be pushed to gfauredev.cachix.org"
+            exit 1
+          fi
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+      # Substitutes from the cache and authenticates `cachix push`; the
+      # pushes below are explicit.
+      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        with:
+          name: gfauredev
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          skipPush: true
+      - name: Build and push the packages
+        run: |
+          set -euo pipefail
+          mapfile -t attrs < <(nix eval --json .#packages.x86_64-linux --apply builtins.attrNames | jq -r '.[] | ".#packages.x86_64-linux." + .')
+          printf '%s\n' "${attrs[@]}"
+          nix build -L --no-link --print-out-paths "${attrs[@]}" | tee paths.txt
+          cachix push gfauredev < paths.txt
+      - name: Build and push the development shell
+        run: |
+          nix develop --profile dev-profile --command true
+          cachix push gfauredev dev-profile
+      - name: Summary
+        run: |
+          {
+            echo "### Pushed to [gfauredev.cachix.org](https://gfauredev.cachix.org)"
+            while read -r p; do echo "- \`$p\`"; done < paths.txt
+            echo "- development shell (\`nix develop\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  cachix-macos:
+    name: push the macOS Nix build to Cachix
+    needs: release
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
+        with:
+          name: gfauredev
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          skipPush: true
+      - name: Build and push the packages
+        run: |
+          set -euo pipefail
+          nix eval --json .#packages.aarch64-darwin --apply builtins.attrNames |
+            jq -r '.[] | ".#packages.aarch64-darwin." + .' |
+            xargs nix build -L --no-link --print-out-paths | tee paths.txt
+          cachix push gfauredev < paths.txt
+      - name: Build and push the development shell
+        run: |
+          nix develop --profile dev-profile --command true
+          cachix push gfauredev dev-profile

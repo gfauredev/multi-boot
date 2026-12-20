@@ -7,18 +7,18 @@
 
 extern crate alloc;
 
-/// Text on the console (see `con`), as `uefi::print!`.
+/// Text on the console (see `console`), as `uefi::print!`.
 macro_rules! print {
-    ($($arg:tt)*) => ($crate::con::_print(format_args!($($arg)*)));
+    ($($arg:tt)*) => ($crate::console::_print(format_args!($($arg)*)));
 }
-/// Text on the console (see `con`), as `uefi::println!`.
+/// Text on the console (see `console`), as `uefi::println!`.
 macro_rules! println {
-    () => ($crate::con::_print(format_args!("\n")));
-    ($($arg:tt)*) => ($crate::con::_print(format_args!("{}\n", format_args!($($arg)*))));
+    () => ($crate::console::_print(format_args!("\n")));
+    ($($arg:tt)*) => ($crate::console::_print(format_args!("{}\n", format_args!($($arg)*))));
 }
 
 mod boot;
-mod con;
+mod console;
 mod disk;
 mod dpath;
 mod handoff;
@@ -85,7 +85,7 @@ fn main() -> Status {
         return Status::ABORTED;
     }
     journal::init();
-    con::init(None);
+    console::init(None);
     let _ = bs::set_watchdog_timer(0, 0x10000, None);
     log::info!("multiboot {} ({ARCH})", env!("CARGO_PKG_VERSION"));
     report::log_environment();
@@ -109,7 +109,7 @@ fn main() -> Status {
     };
     log::info!("returning to the firmware");
     journal::flush();
-    con::release();
+    console::release();
     status
 }
 
@@ -161,8 +161,8 @@ fn run() -> Result<(), String> {
         let path = ctx.images[i].found.path.clone();
         let result = boot::boot(&mut ctx, i);
         // Back from a loader (which may have changed the display mode).
-        if !con::active() {
-            con::init(ctx.cfg.text_height);
+        if !console::active() {
+            console::init(ctx.cfg.text_height);
         }
         match result {
             Ok(()) => log::info!("{path}: loader returned"),
@@ -261,7 +261,7 @@ fn startup() -> Result<Ctx, String> {
     let cfg = load_config(&mut fs);
     journal::set_echo_debug(cfg.verbose);
     if cfg.text_height.is_some() {
-        con::init(cfg.text_height);
+        console::init(cfg.text_height);
     }
     if cfg.log {
         if let Err(e) = journal::attach(&mut fs, &journal_disk, data.0) {
