@@ -118,20 +118,20 @@ ci/local.sh isos win11 bios          # sets add up: all win11 jobs, plus all BIO
 
 `isos` takes `all` (the default), `linux`, `windows`, `uefi`, `bios`,
 `secure-boot`, an ISO name (`win10`: all its jobs) or one job (`win10-uefi`,
-`arch-bios`). The catalogue is in `ci/real-iso/isos.sh`, and the jobs (CI's too) in
-`ci/real-iso/jobs.txt`. Downloads are kept in
+`arch-bios`). The catalogue is in `ci/real-iso/isos.sh`, and the jobs (CI's too)
+in `ci/real-iso/jobs.txt`. Downloads are kept in
 `~/.cache/multiboot-tests/isos/`. A newer release (another URL) replaces its
 cached file, and `--refresh` forces a new download.
 
 Verdicts:
 
-- **Linux, BSD, tools:** PASS once the booted system asks for a DHCP lease.
-  Only a booted OS does that; the firmware never touches the network. Some
-  pass on a screen only they show, read by OCR (`pass_re` in
-  `ci/real-iso/run.sh`): Memtest86+'s test screen, FreeBSD's installer,
-  OpenBSD's installer and OPNsense's console (OPNsense gets a second network
-  card, its WAN, which asks for the lease). Archives (`.zip`, `.bz2`, `.xz`)
-  are unpacked first, and downloads with a published SHA-256 checked.
+- **Linux, BSD, tools:** PASS once the booted system asks for a DHCP lease. Only
+  a booted OS does that; the firmware never touches the network. Some pass on a
+  screen only they show, read by OCR (`pass_re` in `ci/real-iso/run.sh`):
+  Memtest86+'s test screen, FreeBSD's installer, OpenBSD's installer and
+  OPNsense's console (OPNsense gets a second network card, its WAN, which asks
+  for the lease). Archives (`.zip`, `.bz2`, `.xz`) are unpacked first, and
+  downloads with a published SHA-256 checked.
 - **Windows:** PASS once unattended Setup has applied the image to an empty 64
   GiB target disk and rebooted, which shows that Setup found its sources through
   multiboot's handoff. Setup's answer file is `ci/real-iso/autounattend.xml`,
@@ -280,18 +280,18 @@ stage starting only once the previous one passed:
 1. formatting: `rustfmt`, `nixfmt`;
 2. lints: clippy (host, UEFI and BIOS crates), shellcheck and actionlint;
 3. build, then a rebuild to check reproducibility;
-4. unit tests, with their line coverage in the job summary (and the LCOV
-   file as the `coverage` artifact): the run fails below 80%, or more than 2
-   points below the previous run's (this branch's, else the default
-   branch's); then the oracles;
+4. unit tests, with their line coverage in the job summary (and the LCOV file as
+   the `coverage` artifact): the run fails below 80%, or more than 2 points
+   below the previous run's (this branch's, else the default branch's); then the
+   oracles;
 5. boot tests (`nix/vm-tests.nix`);
 6. real ISOs (`.github/workflows/real-isos.yml`): every job of
    `ci/real-iso/jobs.txt` on the default branch; elsewhere one, picked at
    random. `[real-iso: windows]`, `[real-iso: secure-boot]` or
    `[real-iso: bios]` in the commit message draw it from those jobs,
-   `[real-iso: all]` runs them all. A manual run of `real ISOs` takes any
-   set of jobs;
-7. release (`.github/workflows/release.yml`): published from the default
-   branch, which also pushes every package and the development shell to the
-   `gfauredev` Cachix cache (secret `CACHIX_AUTH_TOKEN`); a dry run on other
-   branches that change the packaging.
+   `[real-iso: all]` runs them all. A manual run of `real ISOs` takes any set of
+   jobs;
+7. release (`.github/workflows/release.yml`): published from the default branch,
+   which also pushes every package and the development shell to the `gfauredev`
+   Cachix cache (secret `CACHIX_AUTH_TOKEN`); a dry run on other branches that
+   change the packaging.
