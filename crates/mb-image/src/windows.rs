@@ -378,10 +378,17 @@ fn utf16(s: &str) -> Vec<u8> {
 }
 
 /// Whether an EFI loader is the Windows Boot Manager (`bootmgfw.efi`, as
-/// `\EFI\BOOT\BOOTX64.EFI` on Windows media): it names its BCD store.
+/// `\EFI\BOOT\BOOTX64.EFI` on Windows media): it names files of its own
+/// under `\EFI\Microsoft\Boot\`. So do boot managers that find and chain
+/// Windows: systemd-boot (Arch Linux media, among others) and rEFInd, which
+/// are not.
 pub fn is_windows_efi_loader(image: &[u8]) -> bool {
     // UTF-16LE, ASCII letters only: case-insensitive byte comparison works.
     contains_ci(image, &utf16("\\Microsoft\\Boot\\"))
+        // systemd's EFI binaries carry a `#### LoaderInfo: systemd-boot
+        // VERSION ####` marker (`.sdmagic`); rEFInd names itself.
+        && !contains_ci(image, b"#### LoaderInfo: ")
+        && !contains_ci(image, &utf16("rEFInd"))
 }
 
 /// Whether an El Torito BIOS boot image is Windows' `etfsboot.com`, which
@@ -629,6 +636,13 @@ mod tests {
         efi.extend(utf16("\\EFI\\Microsoft\\Boot\\BCD"));
         assert!(is_windows_efi_loader(&efi));
         assert!(!is_windows_efi_loader(b"\\EFI\\Microsoft\\Boot\\BCD"));
+        // Boot managers that chain Windows are not Windows.
+        let mut sdboot = efi.clone();
+        sdboot.extend(b"#### LoaderInfo: systemd-boot 262.2 ####");
+        assert!(!is_windows_efi_loader(&sdboot));
+        let mut refind = efi.clone();
+        refind.extend(utf16("rEFInd"));
+        assert!(!is_windows_efi_loader(&refind));
         assert!(is_windows_bios_image(b"..BOOTMGR.."));
         assert!(!is_windows_bios_image(b"isolinux"));
     }
