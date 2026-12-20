@@ -7,12 +7,14 @@
 # report to the job summary.
 # Usage: ci/coverage.sh COVERAGE_OUT [BASELINE]
 #   COVERAGE_OUT  output of `nix build .#checks.x86_64-linux.coverage`
-# Environment: MIN (default 80), MAX_DROP (default 2).
+# Environment: MIN (default 80), MAX_DROP (default 2), TITLE (default
+# "Unit test coverage"; ci/coverage-combined.sh reports with this too).
 set -euo pipefail
 out=${1:?usage: coverage.sh COVERAGE_OUT [BASELINE]}
 baseline=${2:-}
 min=${MIN:-80}
 max_drop=${MAX_DROP:-2}
+title=${TITLE:-Unit test coverage}
 summary=$out/summary.json
 
 total=$(jq -r '.data[0].totals.lines.percent' "$summary")
@@ -52,7 +54,7 @@ delta=""
 [ -z "$prev" ] || delta=$(awk -v t="$total" -v p="$prev" 'BEGIN { printf "%+.2f", t - p }')
 
 # Text report (the log).
-echo "=== unit test line coverage: $(pct "$total")% ($covered/$count lines)${prev:+, previous run $(pct "$prev")% ($delta)}"
+echo "=== $title (lines): $(pct "$total")% ($covered/$count lines)${prev:+, previous run $(pct "$prev")% ($delta)}"
 printf '%-24s %8s %8s %8s\n' crate lines covered '%'
 printf '%s\n' "$by_crate" | awk -F'\t' '{ printf "%-24s %8d %8d %7.2f%%\n", $1, $2, $3, $4 }'
 echo "--- per file (llvm-cov):"
@@ -62,7 +64,7 @@ cat "$out/report.txt"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   {
     if [ "$verdict" = ok ]; then icon="✅"; else icon="❌"; fi
-    echo "## $icon Unit test coverage: $(pct "$total")% of lines"
+    echo "## $icon $title: $(pct "$total")% of lines"
     echo
     if [ -n "$prev" ]; then was="$(pct "$prev")%, now $delta"; else was="none recorded"; fi
     echo "Minimum $min%; at most $max_drop points below the previous run ($was)."

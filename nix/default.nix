@@ -409,6 +409,75 @@ in
       ];
       testIso = testIsos.payload;
     } (builtins.readFile ./power-loss.sh);
+    # Combined line coverage, first part: an instrumented build runs the
+    # unit tests, then the oracles (nix/oracles.sh) and the power-loss test
+    # (nix/power-loss.sh) with its CLI. ci/coverage-combined.sh adds the
+    # CLI's end-to-end tests (ci/e2e/cli.sh, which needs a loop device: not
+    # here) and reports. Outputs: the instrumented CLI (bin/multiboot), the
+    # profile so far (coverage.profdata), every instrumented binary run
+    # (objects/) and the LLVM tools matching the compiler (tools/).
+    coverage-combined = craneLib.mkCargoDerivation (
+      common
+      // {
+        pname = "multiboot-coverage-combined";
+        cargoArtifacts = null;
+        doInstallCargoArtifacts = false;
+        nativeBuildInputs = [
+          pkgs.jq
+          pkgs.exfatprogs
+          pkgs.gptfdisk
+          pkgs.dosfstools
+          pkgs.mtools
+          pkgs.util-linux
+          pkgs.xorriso
+          pkgs.cdrkit
+          pkgs.e2fsprogs
+        ];
+        CARGO_PROFILE = "dev";
+        RUSTFLAGS = "-C instrument-coverage";
+        # bin/multiboot exactly as measured.
+        dontStrip = true;
+        testIso = testIsos.payload;
+        oracles = ./oracles.sh;
+        powerLoss = ./power-loss.sh;
+        buildPhaseCargoCommand = ''
+          prof=$PWD/profiles
+          mkdir -p "$prof" objects
+          # Unit tests (not doctests: rustdoc builds are not instrumented).
+          tests="--locked --lib --bins --tests"
+          LLVM_PROFILE_FILE="$prof/unit-%p-%m.profraw" cargoWithProfile test $tests
+          cargoWithProfile test $tests --no-run --message-format=json |
+            jq -r 'select(.reason == "compiler-artifact" and .profile.test) | .executable' |
+            xargs -I{} cp {} objects/
+          # The CLI as released (firmware embedded), and with simulated
+          # power cuts. %m: one profile per binary, merged at each exit.
+          MB_EFI_DIR=${efiAll} cargoWithProfile build --locked -p mb-cli
+          cp target/debug/multiboot objects/multiboot
+          MB_EFI_DIR=${efiAll} cargoWithProfile build --locked -p mb-cli --features fault-injection
+          cp target/debug/multiboot objects/multiboot-fault-injection
+          mkdir -p cli/plain cli/faulty
+          cp objects/multiboot cli/plain/
+          cp objects/multiboot-fault-injection cli/faulty/multiboot
+          # The scripts create $out when done: here, a marker of their own.
+          (mkdir oracles && cd oracles &&
+            PATH=$OLDPWD/cli/plain:$PATH LLVM_PROFILE_FILE="$prof/oracles-%m.profraw" \
+            out=$PWD/done bash $oracles)
+          (mkdir power-loss && cd power-loss &&
+            PATH=$OLDPWD/cli/faulty:$PATH LLVM_PROFILE_FILE="$prof/power-loss-%m.profraw" \
+            out=$PWD/done bash $powerLoss)
+        '';
+        installPhaseCommand = ''
+          tools=${toolchain}/lib/rustlib/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/bin
+          mkdir -p $out/bin $out/tools $out/profiles
+          cp -r objects $out/
+          cp objects/multiboot $out/bin/
+          ln -s $tools/llvm-profdata $tools/llvm-cov $out/tools/
+          for kind in unit oracles power-loss; do
+            $tools/llvm-profdata merge -sparse profiles/$kind-*.profraw -o $out/profiles/$kind.profdata
+          done
+        '';
+      }
+    );
   }
   // lib.optionalAttrs (isLinux && isx86_64) (
     vmTests

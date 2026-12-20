@@ -29,6 +29,8 @@ Usage: ci/local.sh COMMAND [ARGS]
   doctor             check this machine (KVM, Nix, disk space, sudo)
   list               list the boot tests and real-ISO jobs
   check              build everything, lint, unit tests, oracles (CI's build job)
+  coverage           combined line coverage: unit tests, oracles, power loss and the
+                     CLI's end-to-end tests (on a loop device too: sudo; --no-device skips it)
   vm [TEST...]       QEMU/KVM boot tests (default: all); --again reruns passed ones;
                      --tcg emulates the CPU in software (no /dev/kvm needed, 10-50x slower)
   iso NAME [EXP]     boot one real ISO (EXP: bios, secure-boot, ...); options:
@@ -164,7 +166,8 @@ cmd_list() {
 cmd_check() {
   local attrs=() t
   for t in $(nix eval --json "$repo#checks.$sys" --apply builtins.attrNames | tr -d '[]"' | tr ',' ' '); do
-    [[ $t == vm-* ]] || attrs+=("$repo#checks.$sys.$t")
+    # The combined coverage reruns the slow tests: ci/local.sh coverage.
+    [[ $t == vm-* || $t == coverage-combined ]] || attrs+=("$repo#checks.$sys.$t")
   done
   say "build, lint, unit tests, oracles"
   nix build -L --keep-going --no-link "$repo#cli" "$repo#efiAll" "$repo#test-iso-payload" \
@@ -179,6 +182,16 @@ cmd_check() {
   say "reproducibility (rebuild and compare)"
   nix build -L --no-link --rebuild "$repo#efiAll" "$repo#cli"
   say "check passed"
+}
+
+cmd_coverage() {
+  case ${1:-} in
+    --no-device) export NO_DEVICE=1 ;;
+    "") ;;
+    *) die "coverage: unknown option $1" ;;
+  esac
+  say "combined coverage (report in $repo/coverage-combined/)"
+  "$repo/ci/coverage-combined.sh"
 }
 
 cmd_vm() {
@@ -337,6 +350,7 @@ case $cmd in
   doctor) cmd_doctor ;;
   list) cmd_list ;;
   check) cmd_check ;;
+  coverage) cmd_coverage "$@" ;;
   vm) cmd_vm "$@" ;;
   iso) cmd_iso "$@" ;;
   isos) cmd_isos "$@" ;;

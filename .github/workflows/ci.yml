@@ -12,8 +12,11 @@
 #      write of each command cut off, nix/power-loss.sh; its own job, so
 #      that it neither delays nor blocks the others), the command line's
 #      end-to-end tests on Linux, macOS and Windows runners
-#      (.github/workflows/e2e.yml) and a minute of fuzzing per parser
-#      (.github/workflows/fuzz.yml, longer nightly)
+#      (.github/workflows/e2e.yml), a minute of fuzzing per parser
+#      (.github/workflows/fuzz.yml, longer nightly) and the combined
+#      coverage report (unit tests, oracles, power loss and the CLI's
+#      end-to-end tests on Linux, ci/coverage-combined.sh; informational,
+#      heavy)
 #   6. real ISOs (.github/workflows/real-isos.yml): every one on the
 #      default branch and for release tags; elsewhere only those a commit
 #      message tag asks for ("[real-iso: ...]", ci/real-iso/plan.sh)
@@ -27,8 +30,9 @@
 # fuzzing, real-ISO and packaging job) runs only if its inputs changed since
 # it last passed (ci/plan.sh: the Nix store paths and Git trees it depends
 # on; .github/actions/passed records a pass), and the heavy ones (more than
-# ~10 minutes: the power-loss test, the longest boot test, real ISOs, the
-# macOS Nix build, long fuzzing) only on the default branch and for tags.
+# ~10 minutes: the power-loss test, the combined coverage, the longest boot
+# test, real ISOs, the macOS Nix build, long fuzzing) only on the default
+# branch and for tags.
 # The job summaries list what ran and why. A manual run can force units:
 # "all", or names (e.g. "power-loss vm-bios-nixos-window").
 on:
@@ -93,7 +97,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           FORCE: ${{ inputs.run }}
-          CHECKS: format lint build reproducibility unit-tests coverage oracles power-loss
+          CHECKS: format lint build reproducibility unit-tests coverage oracles power-loss coverage-combined
           VM: vm-payload vm-hidpi-payload vm-aa64-payload vm-ia32-payload vm-nixos-direct vm-nixos-window vm-nixos-ramdisk vm-sb-payload vm-sb-unsigned vm-sb-not-enrolled vm-mbr-payload vm-mbr-nixos-window vm-bios-payload vm-bios-floppy-payload vm-bios-mbr-payload vm-bios-nixos-window vm-windows-answer vm-bios-windows-answer vm-fat32-nixos-window vm-bios-fat32-mbr-payload vm-fat32-windows-answer vm-img-payload vm-bios-img-payload vm-efi-payload vm-ignore vm-nondestructive vm-bios-nondestructive vm-persistence vm-bios-persistence
         run: |
           set -euo pipefail
@@ -245,6 +249,46 @@ jobs:
       - uses: ./.github/actions/passed
         with:
           key: ${{ fromJSON(needs.checks.outputs.keys)['power-loss'] }}
+
+  # The unit test coverage above is the gate; this one only reports.
+  coverage-combined:
+    name: combined coverage
+    needs: checks
+    if: fromJSON(needs.checks.outputs.run)['coverage-combined']
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+            extra-substituters = https://gfauredev.cachix.org
+            extra-trusted-public-keys = gfauredev.cachix.org-1:mGOZ5I0bDVatgwLhbuTasIiWpVjgCyMFjfIZEPjmQfM=
+      - name: Previous combined coverage
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: coverage-combined-baseline.txt
+          key: coverage-combined-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            coverage-combined-${{ github.ref }}-
+            coverage-combined-refs/heads/${{ github.event.repository.default_branch }}-
+      - name: Combined coverage
+        run: |
+          ci/run.sh coverage-combined ci/coverage-combined.sh coverage-combined-baseline.txt
+          mv coverage-combined-baseline.txt.out coverage-combined-baseline.txt
+      - name: Upload the combined coverage report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-combined
+          path: coverage-combined
+      - name: Save combined coverage
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: coverage-combined-baseline.txt
+          key: coverage-combined-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: ./.github/actions/passed
+        with:
+          key: ${{ fromJSON(needs.checks.outputs.keys)['coverage-combined'] }}
 
   e2e:
     name: CLI end-to-end

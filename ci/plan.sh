@@ -65,6 +65,11 @@ inputs() {
   reproducibility) IN+=("nix:packages.$linux.efiAll" "nix:packages.$linux.cli") ;;
   unit-tests) IN+=("nix:checks.$linux.tests") ;;
   coverage) IN+=("nix:checks.$linux.coverage" git:ci/coverage.sh) ;;
+  coverage-combined)
+    # Runs the power-loss test too (~15 minutes in all).
+    HEAVY_UNIT=1
+    IN+=("nix:checks.$linux.coverage-combined" git:ci/coverage-combined.sh git:ci/coverage.sh
+      git:ci/e2e/cli.sh "${testdata[@]}") ;;
   oracles) IN+=("nix:checks.$linux.oracles") ;;
   power-loss) HEAVY_UNIT=1 IN+=("nix:checks.$linux.power-loss") ;;
   vm-*)

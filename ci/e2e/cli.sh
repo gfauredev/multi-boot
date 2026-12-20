@@ -17,7 +17,9 @@
 # TESTDATA holds test.iso, test.img and tool.efi (the test payloads, see
 # nix/test-isos.nix) and, optionally, secure-boot/ (a signed bundle, `nix
 # build .#sb-test-bundle`). MB_VERSION, if set, is the version MULTIBOOT
-# must report. Portable to macOS's bash 3.2 and BSD tools.
+# must report. LLVM_PROFILE_FILE (an instrumented MULTIBOOT, see
+# ci/coverage-combined.sh) is passed through sudo. Portable to macOS's
+# bash 3.2 and BSD tools.
 set -euo pipefail
 
 [ $# -ge 3 ] || { sed -n '2,/^set /p' "$0" | sed '$d'; exit 2; }
@@ -206,6 +208,8 @@ system_disk() {
 
 device_mode() {
   SUDO=sudo
+  # sudo resets the environment.
+  [ -z "${LLVM_PROFILE_FILE:-}" ] || SUDO="sudo env LLVM_PROFILE_FILE=$LLVM_PROFILE_FILE"
   attach
   step "install on $DEV"
   mb install "$DEV" --yes --seed 1

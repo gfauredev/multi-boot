@@ -32,3 +32,4 @@ packaging/flatpak/repo/
 .flatpak-builder/
 .direnv/
 mutants.out*/
+coverage-combined/
