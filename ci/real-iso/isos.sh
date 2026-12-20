@@ -57,6 +57,27 @@ opensuse-tumbleweed)
   # Network installer (linuxrc, then YaST) of the newest snapshot.
   base=https://download.opensuse.org/tumbleweed/iso/
   echo "linux $base$(latest $base 'openSUSE-Tumbleweed-NET-x86_64-Snapshot[0-9]+-Media\.iso')" ;;
+rocky)
+  # Boot ISO (Anaconda, network install) of the newest major release.
+  rel=https://download.rockylinux.org/pub/rocky/
+  v=$(curl -fsSL $rel | grep -oE 'href="[0-9]+/"' | grep -oE '[0-9]+' | sort -n | tail -n 1)
+  base=$rel$v/isos/x86_64/
+  echo "linux $base$(latest "$base" "Rocky-$v\\.[0-9]+-x86_64-boot\\.iso")" ;;
+freebsd)
+  # Installer (disc1, a live system) of the newest release.
+  rel=https://download.freebsd.org/releases/ISO-IMAGES/
+  v=$(curl -fsSL $rel | grep -oE 'href="[0-9]+\.[0-9]+/"' | grep -oE '[0-9]+\.[0-9]+' | sort -V | tail -n 1)
+  f=FreeBSD-$v-RELEASE-amd64-disc1.iso.xz
+  sum=$(curl -fsSL "$rel$v/CHECKSUM.SHA256-FreeBSD-$v-RELEASE-amd64" | sed -n "s/^SHA256 ($f) = \([0-9a-f]*\)$/\1/p")
+  echo "bsd $rel$v/$f sha256=$sum" ;;
+hirens-bootcd-pe)
+  # Hiren's BootCD PE (Windows PE with tools): one URL for every version,
+  # so the version goes in the URL's fragment (ISO_CACHE then notices a new
+  # one); the checksum is the download page's.
+  page=$(curl -fsSL https://www.hirensbootcd.org/download/)
+  v=$(grep -oE 'v[0-9]+\.[0-9]+(\.[0-9]+)?\.iso' <<<"$page" | head -n 1)
+  sum=$(grep -oE 'sha256">[0-9a-f]{64}' <<<"$page" | head -n 1 | cut -d'>' -f2)
+  echo "tool https://www.hirensbootcd.org/files/HBCD_PE_x64.iso#${v%.iso} sha256=$sum" ;;
 memtest86plus | memtest86plus-efi)
   # Memtest86+ (memtest.org): the ISO, or the bare EFI application.
   v=$(curl -fsSL https://www.memtest.org/ | grep -oE 'download/v[0-9.]+/' | sort -uV | tail -n 1)

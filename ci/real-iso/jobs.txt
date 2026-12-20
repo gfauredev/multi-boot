@@ -17,6 +17,9 @@ openbsd              uefi
 openbsd-img          uefi
 opnsense             uefi
 opnsense-img         uefi
+freebsd              uefi
+rocky                uefi
+hirens-bootcd-pe     uefi
 win10                uefi
 win11                uefi
 # Secure Boot with the current installers signed for it.

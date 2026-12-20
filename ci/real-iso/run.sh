@@ -226,6 +226,8 @@ nics=1
 # Press a key once the ISO's loader starts ("Press any key to boot from
 # CD or DVD", Windows boot managers).
 press_key=""
+# A prompt on the serial console answered once with Enter (its last line).
+serial_enter=""
 [ "$kind" != windows ] || press_key=1
 case $name in
 debian-netinst) enter_until=150 ;;
@@ -241,10 +243,22 @@ opnsense*)
   enter_until=0
   nics=2
   pass_re='\*\*\* OPNsense|OPNsense\.(localdomain|internal)' ;;
+# bsdinstall, once the kernel has mounted the ISO: its title line (OCR
+# reads little of its dialogs) or its first dialog. Not the loader's menu,
+# which reads "Welcome to FreeBSD" and draws the title in ASCII art. The
+# install media's dual console first asks for the terminal type.
+freebsd*)
+  serial_enter='Console type \[[a-z0-9]+\]: *$'
+  pass_re='^ *FreeBSD Installer *$|begin an installation|use the live system' ;;
+# Windows PE: its boot manager asks for a key, then PE brings the network
+# up (DHCP).
+hirens*) press_key=1 ;;
 esac
 case $kind in
 linux | bsd | tool)
   limit=${LIMIT:-900}
+  # Windows PE starts slowly through the emulated USB stick.
+  case $name in hirens*) limit=${LIMIT:-2400} ;; esac
   for i in $(seq 0 $((nics - 1))); do
     qemu+=(-netdev "user,id=n$i" -device "e1000,netdev=n$i,romfile="
       -object "filter-dump,id=d$i,netdev=n$i,file=net$i.pcap")
@@ -338,6 +352,12 @@ while kill -0 $qpid 2>/dev/null; do
     pressed=$t
     log "boot loader started after $t s: pressing a key for 10 s"
     (for _ in $(seq 20); do mon "sendkey spc"; sleep 0.5; done) &
+  fi
+  if [ -n "$serial_enter" ] && [ -z "${answered:-}" ] &&
+    tail -c 200 serial.log | tr -d '\r' | grep -qaE "$serial_enter"; then
+    answered=$t
+    log "serial prompt after $t s: pressing Enter"
+    mon "sendkey ret"
   fi
   if [ "$kind" != windows ] && [ $t -ge 10 ] && [ $t -lt $enter_until ] && [ $((t % 4)) -lt 2 ]; then mon "sendkey ret"; fi
   if grep -qa 'boot failed:' serial.log; then

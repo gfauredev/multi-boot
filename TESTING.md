@@ -128,8 +128,8 @@ Verdicts:
 - **Linux, BSD, tools:** PASS once the booted system asks for a DHCP lease.
   Only a booted OS does that; the firmware never touches the network. Some
   pass on a screen only they show, read by OCR (`pass_re` in
-  `ci/real-iso/run.sh`): Memtest86+'s test screen, OpenBSD's
-  installer and OPNsense's console (OPNsense gets a second network
+  `ci/real-iso/run.sh`): Memtest86+'s test screen, FreeBSD's installer,
+  OpenBSD's installer and OPNsense's console (OPNsense gets a second network
   card, its WAN, which asks for the lease). Archives (`.zip`, `.bz2`, `.xz`)
   are unpacked first, and downloads with a published SHA-256 checked.
 - **Windows:** PASS once unattended Setup has applied the image to an empty 64
