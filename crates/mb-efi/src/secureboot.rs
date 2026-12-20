@@ -42,11 +42,20 @@ const fn sbat_bytes() -> [u8; SBAT_TEXT.len()] {
 #[unsafe(link_section = ".sbat")]
 static SBAT: [u8; SBAT_TEXT.len()] = sbat_bytes();
 
+/// shim's `Verify`. Not EFIAPI: shim declares its protocol functions
+/// without an ABI attribute, so on x86_64 they take System V arguments
+/// (RDI, RSI), as GRUB calls them; an MS-ABI call hands shim a garbage
+/// buffer (page fault in its `read_header`).
+#[cfg(target_arch = "x86_64")]
+type VerifyFn = unsafe extern "sysv64" fn(buffer: *const u8, size: u32) -> Status;
+#[cfg(not(target_arch = "x86_64"))]
+type VerifyFn = unsafe extern "C" fn(buffer: *const u8, size: u32) -> Status;
+
 /// shim's `SHIM_LOCK` protocol (only `Verify` is used).
 #[repr(C)]
 #[unsafe_protocol("605dab50-e046-4300-abb6-3dd810dd8b23")]
 pub struct ShimLock {
-    verify: unsafe extern "efiapi" fn(buffer: *const u8, size: u32) -> Status,
+    verify: VerifyFn,
     hash: usize,
     context: usize,
 }
