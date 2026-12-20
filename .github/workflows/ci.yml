@@ -6,11 +6,12 @@
 #   3. build (CLI, UEFI and BIOS binaries, test images), reproducibility
 #   4. unit tests, with the line coverage report (job summary); fails below
 #      80% or more than 2 points below the previous run's; then the oracles
-#      (drives checked with independent tools) and the power-loss test
-#      (every write of each command cut off, nix/power-loss.sh)
+#      (drives checked with independent tools)
 #   5. boot tests (QEMU/KVM + OVMF, hermetic; x86_64, aarch64 and ia32
-#      UEFI, legacy BIOS), and, alongside, the command line's end-to-end
-#      tests on Linux, macOS and Windows runners
+#      UEFI, legacy BIOS), and, alongside, the power-loss test (every
+#      write of each command cut off, nix/power-loss.sh; its own job, so
+#      that it neither delays nor blocks the others), the command line's
+#      end-to-end tests on Linux, macOS and Windows runners
 #      (.github/workflows/e2e.yml) and a minute of fuzzing per parser
 #      (.github/workflows/fuzz.yml, longer nightly)
 #   6. real ISOs (.github/workflows/real-isos.yml): every one on the
@@ -64,8 +65,10 @@ jobs:
     name: format, lint, build, unit tests
     runs-on: ubuntu-latest
     outputs:
-      # The boot tests to run (JSON array) and every unit's key.
+      # The boot tests to run (JSON array), whether each unit runs and
+      # every unit's key.
       vm: ${{ steps.plan.outputs.vm }}
+      run: ${{ steps.plan.outputs.run }}
       keys: ${{ steps.plan.outputs.keys }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -186,13 +189,6 @@ jobs:
         uses: ./.github/actions/passed
         with:
           key: ${{ fromJSON(steps.plan.outputs.keys)['oracles'] }}
-      - name: Power loss
-        if: fromJSON(steps.plan.outputs.run)['power-loss']
-        run: ci/run.sh power-loss nix build -L --no-link .#checks.x86_64-linux.power-loss
-      - if: fromJSON(steps.plan.outputs.run)['power-loss']
-        uses: ./.github/actions/passed
-        with:
-          key: ${{ fromJSON(steps.plan.outputs.keys)['power-loss'] }}
 
   vm:
     name: boot tests (QEMU/KVM + OVMF)
@@ -229,6 +225,27 @@ jobs:
         if: always()
         run: ci/report-vm.sh
 
+  # Heavy (default branch and tags): alongside the boot tests rather than
+  # before them.
+  power-loss:
+    name: power loss
+    needs: checks
+    if: fromJSON(needs.checks.outputs.run)['power-loss']
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+            extra-substituters = https://gfauredev.cachix.org
+            extra-trusted-public-keys = gfauredev.cachix.org-1:mGOZ5I0bDVatgwLhbuTasIiWpVjgCyMFjfIZEPjmQfM=
+      - name: Power loss
+        run: ci/run.sh power-loss nix build -L --no-link .#checks.x86_64-linux.power-loss
+      - uses: ./.github/actions/passed
+        with:
+          key: ${{ fromJSON(needs.checks.outputs.keys)['power-loss'] }}
+
   e2e:
     name: CLI end-to-end
     needs: checks
@@ -258,7 +275,7 @@ jobs:
 
   package:
     name: release dry run
-    needs: [checks, vm, e2e, real-isos]
+    needs: [checks, vm, power-loss, e2e, real-isos]
     # Not for pull requests (it creates a draft release), nor for tags
     # (cd.yml makes the real release).
     if: ${{ github.event_name != 'pull_request' && github.ref_type != 'tag' && !cancelled() && !contains(needs.*.result, 'failure') }}

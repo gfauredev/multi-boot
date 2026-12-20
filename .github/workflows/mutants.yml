@@ -18,6 +18,12 @@ permissions:
   contents: read
   actions: read
 
+concurrency:
+  group: mutants-${{ github.ref }}
+  # A pull request's newer commit replaces its run; the weekly and manual
+  # runs finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_MUTANTS_VERSION: 27.1.0
   # The crates tested (no firmware, OS or CLI code).
