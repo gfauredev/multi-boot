@@ -3,33 +3,32 @@
 <!--toc:start-->
 
 - [Usage](#usage)
+  - [Auto Persistence](#auto-persistence)
   - [Boot Log (Bug Reports)](#boot-log-bug-reports)
-  - [Menu Text Size](#menu-text-size)
+  - [Configuration](#configuration)
 - [Secure Boot](#secure-boot)
-  - [Your Own Key](#your-own-key)
+  - [Sign a Bundle with Your Own Key](#sign-a-bundle-with-your-own-key)
   - [Images](#images)
-  - [Firmware](#firmware)
 - [Development](#development)
   - [Releasing](#releasing)
 - [Reference](#reference)
 
 <!--toc:end-->
 
-Minimal Ventoy alternative, pure Rust, Nix build. Copy ISO files onto a USB
-drive and boot any of them from a menu, with UEFI (Secure Boot included) or
-legacy BIOS, **as if each had been written to the drive directly**.
+Boot any image copied to a drive as if each had been written to it directly.
+Ventoy alternative but smaller scope, pure Rust, and Nix reproducible build.
 
 - GPT or MBR partition table
-- exFAT or FAT32 data partition storing bootable images
-- UEFI and legacy BIOS supported
-  - 16 MiB FAT16 EFI System Partition holding the EFI app (FAT32 optional)
+- exFAT or FAT32 bootable images storage
+- UEFI and legacy BIOS support
+  - 16 MiB FAT16 EFI System Partition holding the EFI app
   - Disk first sectors holding the BIOS boot code
-- `.iso`, `.img`, `.efi` bootable images supported
+- `.iso`, `.img`, `.efi` bootable images support
   - Linux, BSDs, Windows, MemTest86…
-  - El Torito diskette images (floppy emulation, BIOS) such as FreeDOS's
-- Secure Boot supported (Microsoft-signed shim, your own key enrolled once)
+  - El Torito diskette images (FreeDOS…)
+- Secure Boot support (with one custom key enrolled into EFI firmware)
 - Linux, macOS, Windows simple CLI
-- Auto persistence supported for Debian, Arch Linux, some derivatives
+- Auto persistence support for Debian, Arch Linux, some derivatives
 
 ## Usage
 
@@ -41,21 +40,16 @@ multiboot install /dev/sdX                   # erases the whole drive
 multiboot install /dev/sdX --data-size 64G   # leave the rest free
 ```
 
-```bash
-multiboot add /dev/sdX ~/some.iso            # contiguous copy
-```
-
-> Copying ISOs with usual method (file manager, `cp`) also works, but fragmented
-> files can only use the RAM disk handoff (`multiboot check` detects them)
+> Copying ISOs with usual method (file manager, `cp`) also works, but risk
+> creating fragmented files that can only use the RAM disk handoff
+> (`multiboot check` detects them)
 
 ```bash
 multiboot install /dev/sdX --non-destructive  # keep the stick's files
 ```
 
-> Free space is used first: the ESP goes there, with a new exFAT data partition
-> before it when there is room (1 GiB or more next to an existing exFAT/FAT32
-> partition). Otherwise that partition holds the images and, with no free space
-> for the ESP, gives up the free end of its file system for it
+> Free space is prioritized when there is room, otherwise existing exFAT or
+> FAT32 partition holds the images and might be shrank to fit the ESP
 
 ```bash
 multiboot install /dev/sdX --mbr      # MBR partition table (older PCs)
@@ -69,10 +63,13 @@ multiboot install /dev/sdX --fs fat32 # FAT32 data partition (defaults to exFAT)
 multiboot install /dev/sdX --esp-fs fat32 # 64 MiB FAT32 ESP (defaults to 16 MiB FAT16)
 ```
 
-> FAT16 holds the EFI apps (about 1.5 MiB, 5 MiB with Secure Boot); the UEFI
-> specification allows it on removable media. FAT32, for firmware that reads
-> only FAT32, needs at least 33 MiB (about 260 MiB on 4 KiB-sector drives).
-> `--esp-size` sets either size; `update` keeps the ESP's type
+> Use `--esp-size` so set the boot partition size
+
+```bash
+multiboot add /dev/sdX ~/some.iso            # contiguous copy
+```
+
+### Auto Persistence
 
 ```sh
 multiboot persistence /dev/sdX /isos/ubuntu.iso --size 8G # creates `/persistence/ubuntu.dat`
@@ -86,94 +83,69 @@ Every boot writes a detailed log to `/multiboot/log.txt` on the data partition.
 multiboot logs /dev/sdX # read last 3 sessions; -n 0 for all
 ```
 
-### Menu Text Size
+### Configuration
 
-On UEFI, the menu draws its own text, sized for about 50 lines on the screen (24
-px on 1080p, 32 px on 1440p, 2256x1504 or 1600p, 48 px on 4K); on screens 1000
-px tall or less, the firmware's console stays. `text_height` in
-`/multiboot/config.json` sets it in pixels (20, 24, 32 or a multiple), `0` keeps
-the firmware's:
+Configuration options to configure in the `/multiboot/config.json` file of the
+`MULTIBOOT` partition.
 
-```bash
-echo '{"text_height": 32}' > config.json && multiboot put /dev/sdX config.json /multiboot/config.json
-```
+- `text_height`: Text height in pixels (accepts 20, 24, 32 or multiples)
 
 ## Secure Boot
 
-```text
-firmware (db: Microsoft UEFI CA) -> shim (signed by Microsoft) -> multiboot (MOK) -> image's loader (db or MOK)
+First install an EFI bundle to the drive, either (by default) signed by this
+project’s [maintainer](https://github.com/gfauredev) or by your own key.
+
+```bash
+multiboot install /dev/sdX --secure-boot  # signed by this project’s maintiainer key
 ```
 
 ```bash
-multiboot install /dev/sdX --secure-boot  # the release's bundle (Flatpak, or MB_SB_DIR=unzipped secure-boot.zip)
+nix run .#sign-bundle -- ~/sb-keys/key.pem ~/sb-keys/cert.pem ./sb-bundle # your custom signed bundle, see below how to create it
 ```
 
-On the first boot, shim does not know multiboot's key yet and starts MokManager:
-_Enroll key from disk_, the stick's EFI partition, `ENROLLME.CER`, _Continue_,
-_Yes_, reboot. Once; or from a running Linux:
-`sudo mokutil --import ENROLLME.CER`, then confirm in MokManager at the next
-boot. Enrolling a certificate trusts everything signed by its key.
+On the first boot of **multiboot** on a specific machine, shim does not know its
+key yet and starts MokManager. To enroll it, select _Enroll key from disk_,
+select the stick's EFI partition, select `ENROLLME.CER`, then _Continue_ and
+_Yes_, and finally reboot.
 
-### Your Own Key
+This can also be done from a running Linux with
+`sudo mokutil --import ENROLLME.CER`, then requiring confirmation in MokManager
+at the next boot.
 
-Trust only what you signed, rather than the release's key:
+> Enrolling a certificate trusts everything signed by its key, keep it secure
+
+### Sign a Bundle with Your Own Key
+
+Trusts only what you signed, rather than the release's key.
 
 ```bash
-nix run .#sb-keygen -- ~/sb-keys     # key.pem (keep it off the stick), cert.pem, cert.der
-```
-
-```bash
-nix run .#sign-bundle -- ~/sb-keys/key.pem ~/sb-keys/cert.pem ./sb-bundle
+nix run .#sb-keygen -- ~/sb-keys     # key.pem (keep it secure), cert.pem, cert.der
 ```
 
 ```bash
 multiboot install /dev/sdX --secure-boot --efi-dir ./sb-bundle   # or: multiboot update … (keeps the images)
 ```
 
-Then enroll its `ENROLLME.CER` (your `cert.der`) as above.
-
 ### Images
 
-Under Secure Boot, shim checks each image's loader against the firmware's `db`
-and the MOK list.
+Only some images are already signed by a trusted (Microsoft’s) key; Windows, and
+distributions booting through a Microsoft-signed shim (Ubuntu, Fedora, Debian,
+openSUSE, RHEL, Rocky, AlmaLinux…).
 
-- **Signed by Microsoft**: Windows, and distributions booting through a
-  Microsoft-signed shim (Ubuntu, Fedora, Debian, openSUSE, RHEL, Rocky,
-  AlmaLinux…) boot as they are.
-- **Signed by someone else** (a distribution's own key): enroll its certificate
-  as a MOK (MokManager's _Enroll key from disk_, or `mokutil --import`).
-- **Unsigned** (Arch Linux, the BSDs, Memtest86+…): sign it with your key,
-  already enrolled. An `.efi` image:
-  `nix run .#sign-efi -- ~/sb-keys/key.pem ~/sb-keys/cert.pem tool.efi tool-signed.efi`,
-  then `multiboot add`. An ISO carries its loader inside
-  (`\EFI\BOOT\BOOTX64.EFI` and the El Torito EFI image): rebuild it with its
-  loader signed by your key, or turn Secure Boot off to boot it.
-
-### Firmware
-
-- Secure Boot on, in its standard (Microsoft keys) mode. On PCs that do not
-  trust third-party Microsoft-signed loaders by default (Secured-core PCs, some
-  Lenovo and Surface), enable _Allow Microsoft 3rd Party UEFI CA_ (or similar),
-  which shim needs.
-- Alternatively, own the firmware's keys: in setup mode (clear the keys in the
-  firmware setup), `sbctl create-keys && sbctl enroll-keys --microsoft` keeps
-  Microsoft's certificates (Windows, shim, graphics option ROMs) next to yours.
-  Images signed with an `sbctl` key are then in `db` and need no MOK; multiboot
-  still goes through shim.
-- `multiboot logs /dev/sdX` shows the Secure Boot state the menu found, and any
-  image Secure Boot refused.
+You’ll need to sign other images with your key too. This repo includes a helper
+to sign `.efi` images:
+`nix run .#sign-efi -- ~/sb-keys/key.pem ~/sb-keys/cert.pem tool.efi tool-signed.efi`.
 
 ## Development
 
-```bash
-nix develop          # toolchain with UEFI targets, QEMU, OVMF, fsck tools
-```
+The project uses [Nix] to download all (proper versions of) required
+dependencies, configure the development environment (shell) and build the
+application, reproducibly. The [Nix] environment and tooling is defined in
+[`flake.nix`], enable it with `nix develop` or automatically at `cd` with an
+allowed [`.envrc`](.envrc) (`direnv allow`) via [`direnv`] (recommended).
 
-Linux (x86_64, aarch64) and macOS on Apple silicon (nixpkgs no longer supports
-Intel Macs): `nix run github:gfauredev/multi-boot -- --help` runs the CLI, with
-every boot binary; on macOS the development shell has QEMU without KVM or OVMF
-(`nix run .#qemu` emulates the PC with QEMU's own UEFI firmware, without Secure
-Boot), and the boot tests, firmware and Secure Boot tools need Linux.
+Release builds must be pure reproducible `nix build`, but faster incremental
+builds may be preferred for development speed.
 
 ```bash
 cargo test           # host crates
@@ -187,10 +159,6 @@ cargo build -p mb-efi --target x86_64-unknown-uefi
 nix flake check      # everything, including QEMU/KVM boot tests
 ```
 
-Besides unit and boot tests: real current ISOs booted in CI, the command line
-end to end on Linux, macOS and Windows, power cuts at every write, fuzzing and
-mutation testing ([TESTING.md](TESTING.md)).
-
 ```bash
 nix run .#qemu -- disk.img   # boot a drive image in QEMU + OVMF (--bios, --secure-boot, --target DISK)
 ```
@@ -199,12 +167,27 @@ nix run .#qemu -- disk.img   # boot a drive image in QEMU + OVMF (--bios, --secu
 ci/local.sh doctor           # then: ci/local.sh ci, ci/local.sh iso win11 bios, ...
 ```
 
-### Releasing
+### Testing
 
-The version lives in `Cargo.toml` (`[workspace.package]`); `ci/version.sh`
-copies it to `Cargo.lock` and the AppStream metainfo. A pushed SemVer tag naming
-it releases it (`.github/workflows/cd.yml`, run only for such tags), once the
-whole pipeline (every real ISO included) passes for it:
+Run everything CI runs locally via `ci/local.sh`.
+
+```bash
+ci/local.sh doctor        # is this machine ready?
+```
+
+```bash
+ci/local.sh ci            # what CI runs on every push (~30-60 min the first time)
+```
+
+```bash
+ci/local.sh iso win11 bios   # one real ISO: Windows 11 Setup under legacy BIOS
+```
+
+```bash
+ci/local.sh results       # what passed, what failed, where the logs are
+```
+
+### Releasing
 
 ```bash
 ci/version.sh bump minor     # or: ci/version.sh set 1.2.0; ci/version.sh check
@@ -213,12 +196,6 @@ ci/version.sh bump minor     # or: ci/version.sh set 1.2.0; ci/version.sh check
 ```bash
 git commit -am "Release $(ci/version.sh)" && git tag "v$(ci/version.sh)" && git push origin HEAD "v$(ci/version.sh)"
 ```
-
-`vX.Y.Z-rc.1` makes a pre-release. Releases are immutable (enable it in
-Settings, General, Releases): a published version is never replaced, fix forward
-with the next one. Kept: the newest release of each of the last 8 major versions
-and of the last 4 minor versions, and the last 2 releases; older releases are
-deleted, their tags kept.
 
 ## Reference
 
