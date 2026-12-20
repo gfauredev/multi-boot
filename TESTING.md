@@ -38,7 +38,7 @@ ci/local.sh results       # what passed, what failed, where the logs are
 | Layer                   | Command                                                     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Time (first run)                               |
 | ----------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
 | Build, lint, unit tests | `ci/local.sh check`                                         | Builds every binary (UEFI x86_64/aarch64/ia32, BIOS, CLI, Windows helper), rustfmt, nixfmt, clippy for each target, shellcheck and actionlint, `cargo test` and its line coverage (`ci/coverage.sh`: at least 80%), the oracles (the CLI's drives checked by `fsck.exfat`, `sgdisk`, `fsck.fat`, persistence files by `e2fsck`, the persistence overlay by `isoinfo`/`xorriso`), the Windows CLI under Wine (`windows-cli`), and a rebuild to check reproducibility | 10-30 min                                      |
-| Boot tests              | `ci/local.sh vm [TEST...]`                                  | 25 QEMU/KVM boots of test payloads (ISO, `.img`, `.efi`) and a NixOS ISO through each handoff, plus the ignore files, non-destructive installs and persistence, on GPT/MBR, exFAT/FAT32 drives, under UEFI, Secure Boot and legacy BIOS (`nix/vm-tests.nix`)                                                                                                                                                                                                        | 1-3 min each, plus building the NixOS ISO once |
+| Boot tests              | `ci/local.sh vm [TEST...]`                                  | 26 QEMU/KVM boots of test payloads (ISO, `.img`, `.efi`) and a NixOS ISO through each handoff, plus the ignore files, non-destructive installs and persistence, on GPT/MBR, exFAT/FAT32 drives, under UEFI, Secure Boot and legacy BIOS (`nix/vm-tests.nix`)                                                                                                                                                                                                        | 1-3 min each, plus building the NixOS ISO once |
 | Real ISOs               | `ci/local.sh iso NAME [EXPERIMENT]`, `ci/local.sh isos SET` | Downloads a current, unmodified Linux, BSD, Windows or tool image (ISO, disk image or EFI application), puts it on a fresh multiboot drive and boots it under QEMU/KVM; decides from the VM's behaviour (a DHCP request, a known screen, Windows installed) whether it reached its own environment (`ci/real-iso/`)                                                                                                                                                 | Linux: 3-10 min; Windows: 30 min to hours      |
 | By hand                 | `nix run .#qemu -- …`                                       | Boots any drive image in a window: UEFI, Secure Boot or legacy BIOS                                                                                                                                                                                                                                                                                                                                                                                                 | —                                              |
 | Real hardware           | `multiboot install /dev/sdX`, `multiboot logs /dev/sdX`     | Actual PCs and sticks (see below)                                                                                                                                                                                                                                                                                                                                                                                                                                   | —                                              |
@@ -166,14 +166,16 @@ Each run leaves its files in `~/.cache/multiboot-tests/real-iso/JOB/out/`:
 
 ### Windows
 
-- **Legacy BIOS (`win10 bios`, `win11 bios`):** Setup gets through its disk step
-  and applies the image. On GitHub's runners, at about 1 MB/s through QEMU's
-  emulated USB stick, the 100-minute limit stopped both mid-install. A first
-  complete run is the most useful result to get.
-- **UEFI (`win10`, `win11`):** Setup used to stop at "unable to create a new
-  system partition" (win10) or "Select location" (win11). The fix (multiboot
-  parks its own ESP during a Windows boot) has not run yet.
-- **Secure Boot:** passes (Windows PE runs).
+- **Windows 10 (UEFI and BIOS):** Setup applies the image and reboots in about
+  30 minutes on GitHub's runners.
+- **Windows 11 (UEFI and BIOS):** its Setup reads the answer file again at its
+  disk step; the helper used to move it away by then, and Setup asked for a disk
+  ("Select location to install Windows 11"). The helper now leaves it in place
+  (multiboot removes it at its next start).
+- **Secure Boot:** passes once Windows PE runs.
+- The answer file's diagnostics (`mb-diag.cmd`, `mb-logcopy.cmd`) run as an
+  asynchronous command: Setup waits for every process a synchronous command
+  leaves behind.
 
 > `ci/local.sh isos windows` runs all six Windows jobs one after the other
 
@@ -243,8 +245,7 @@ This is what the VMs cannot tell: how firmware from real vendors behaves.
    - legacy BIOS/CSM where the firmware still has it. For Windows, Setup runs
      interactively. Choose the disk, and don't install over a needed one
 4. Plug the stick back into Linux and collect the log:
-   `multiboot logs
-   /dev/sdX -n 0 > boot-log.txt`. Every boot, and every
+   `multiboot logs /dev/sdX -n 0 > boot-log.txt`. Every boot, and every
    multiboot command run on the stick, is in it: firmware vendor and version,
    disks, the plan, the handoff and errors.
 5. `multiboot check /dev/sdX` verifies the drive. `--fix` removes leftover
@@ -286,12 +287,13 @@ stage starting only once the previous one passed:
    oracles;
 5. boot tests (`nix/vm-tests.nix`);
 6. real ISOs (`.github/workflows/real-isos.yml`): every job of
-   `ci/real-iso/jobs.txt` on the default branch; elsewhere one, picked at
-   random. `[real-iso: windows]`, `[real-iso: secure-boot]` or
+   `ci/real-iso/jobs.txt` on the default branch and for release tags; elsewhere
+   one, picked at random. `[real-iso: windows]`, `[real-iso: secure-boot]` or
    `[real-iso: bios]` in the commit message draw it from those jobs,
    `[real-iso: all]` runs them all. A manual run of `real ISOs` takes any set of
    jobs;
-7. release (`.github/workflows/release.yml`): published from the default branch,
-   which also pushes every package and the development shell to the `gfauredev`
-   Cachix cache (secret `CACHIX_AUTH_TOKEN`); a dry run on other branches that
-   change the packaging.
+7. release (`.github/workflows/release.yml`): published for a pushed SemVer tag
+   naming `Cargo.toml`'s version (README, Releasing), which also pushes every
+   package and the development shell to the `gfauredev` Cachix cache (secret
+   `CACHIX_AUTH_TOKEN`) and deletes old releases (`ci/release-prune.sh`); a dry
+   run on branches that change the packaging.

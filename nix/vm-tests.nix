@@ -32,6 +32,9 @@ let
       fat32 ? false,
       # Legacy BIOS (SeaBIOS) instead of UEFI.
       bios ? false,
+      # Screen resolution the firmware picks, "WIDTHxHEIGHT" (default:
+      # OVMF's 1280x800).
+      display ? null,
       # Creates disk.img and makes it a multiboot drive (default: a fresh
       # install with the options above).
       prepare ? null,
@@ -54,6 +57,12 @@ let
         else
           "-drive if=pflash,format=raw,unit=0,readonly=on,file=${fw}/FV/OVMF_CODE.fd -drive if=pflash,format=raw,unit=1,file=vars.fd";
       accel = if tcg then "-accel tcg -cpu max" else "-enable-kvm -cpu host";
+      vga = lib.optionalString (display != null) (
+        let
+          wh = lib.splitString "x" display;
+        in
+        "-vga none -device VGA,edid=on,xres=${builtins.elemAt wh 0},yres=${builtins.elemAt wh 1}"
+      );
       installArgs =
         lib.optionalString (sbVars != null) "--secure-boot --efi-dir ${sb.testBundle}"
         + lib.optionalString mbr " --mbr"
@@ -104,7 +113,7 @@ let
         }
         cp ${vars} vars.fd; chmod +w vars.fd
         touch serial.log
-        qemu-system-x86_64 ${accel} ${machine} -m ${toString mem} -smp 2 \
+        qemu-system-x86_64 ${accel} ${machine} -m ${toString mem} -smp 2 ${vga} \
           -display none -monitor none -serial file:serial.log -no-reboot \
           ${fwArgs} \
           -device qemu-xhci -drive if=none,id=stick,format=raw,file=disk.img \
@@ -371,6 +380,22 @@ in
           'booting /isos/test.iso' 'partition window added' 'starting .EFI.BOOT.BOOTX64.EFI'; do
         grep -q -- "$want" $out/boot-log.txt || { echo "boot log lacks: $want"; exit 1; }
       done
+    '';
+  };
+
+  # A high-density screen (a 3:2 laptop panel): the menu draws its own,
+  # larger text (mb-efi's con.rs), mirrored to the serial console, and
+  # gives the screen back before the loader starts.
+  vm-hidpi-payload = mkTest {
+    name = "hidpi-payload";
+    iso = isos.payload;
+    display = "2256x1504";
+    expect = "MB-PAYLOAD-OK";
+    after = ''
+      multiboot logs disk.img -n 0 | tee $out/boot-log.txt
+      grep -q 'console: 2256x1504, 32 px text' $out/boot-log.txt || { echo "boot log lacks the console line"; exit 1; }
+      # Printed while multiboot drew the screen: mirrored to serial.
+      grep -q 'booting /isos/test.iso' $out/serial.log || { echo "menu text not mirrored to serial"; exit 1; }
     '';
   };
 

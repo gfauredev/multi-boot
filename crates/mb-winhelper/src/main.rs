@@ -9,12 +9,12 @@
 //! the stick's boot log (`\multiboot\log.txt`), in a session marked
 //! `(Windows PE)`. It always exits with 0: Setup must go on regardless.
 //!
-//! Last, it moves the answer file that started it (`DRIVE:\autounattend.xml`,
-//! if it holds this nonce) to `\multiboot\windows\autounattend.used.xml`.
-//! Setup has read it and cached it in `%WINDIR%\Panther` before running
-//! any command from it, and uses that copy for the later passes; left at
-//! the root of a removable drive, it would apply to any later Setup run
-//! while the stick is plugged in.
+//! Last, it copies the answer file that started it (`DRIVE:\autounattend.xml`,
+//! if it holds this nonce) to `\multiboot\windows\autounattend.used.xml`,
+//! for the report. It leaves the original where it is: Setup reads it again
+//! at its disk step (`SPPerformDiskProvisioning` fails with "file not
+//! found" and Setup falls back to asking for a disk if it is gone). The
+//! next multiboot start removes it.
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
@@ -169,23 +169,19 @@ fn run(args: &[String], log: &mut Log) -> Outcome {
     Outcome::Ok
 }
 
-/// Moves this boot's answer file out of Setup's search path (see the
-/// crate documentation). Best effort: the next menu start removes it too.
-fn archive_answer(drive: &str, nonce: u64, log: &mut Log) {
+/// Keeps a copy of this boot's answer file for the report (see the crate
+/// documentation). Best effort.
+fn copy_answer(drive: &str, nonce: u64, log: &mut Log) {
     use mb_image::windows::{ANSWER_PATH, USED_ANSWER_PATH, is_answer_for};
     let from = format!("{drive}{}", ANSWER_PATH.replace('/', "\\"));
     let to = format!("{drive}{}", USED_ANSWER_PATH.replace('/', "\\"));
     match std::fs::read(&from) {
-        Ok(d) if is_answer_for(&d, nonce) => {
-            let _ = std::fs::remove_file(&to);
-            match std::fs::rename(&from, &to) {
-                Ok(()) => log.info(&format!("answer file moved to {to} (Setup has read it)")),
-                Err(e) => {
-                    log.warn(&format!("answer file {from} not moved: {e}; removing it"));
-                    let _ = std::fs::remove_file(&from);
-                }
-            }
-        }
+        Ok(d) if is_answer_for(&d, nonce) => match std::fs::write(&to, &d) {
+            Ok(()) => log.info(&format!(
+                "answer file copied to {to} (left in place: Setup reads it again)"
+            )),
+            Err(e) => log.warn(&format!("answer file not copied to {to}: {e}")),
+        },
         Ok(_) => log.info(&format!("{from} is not this boot's: left as is")),
         Err(e) => log.info(&format!("{from}: {e}")),
     }
@@ -245,7 +241,7 @@ fn main() {
         }
     };
     if !stale && let Some((nonce, drive)) = parse_args(&args) {
-        archive_answer(&drive, nonce, &mut log);
+        copy_answer(&drive, nonce, &mut log);
         if let Err(e) = persist(&drive, &log.0) {
             eprintln!("boot log: {e}");
         }
@@ -266,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn answer_file_moved_only_if_this_boots() {
+    fn answer_file_copied_and_left_in_place() {
         use mb_image::windows::answer_file;
         // Off Windows the paths are plain file names under this prefix.
         let dir = std::env::temp_dir().join(format!("mbwin-test-{}", std::process::id()));
@@ -276,18 +272,20 @@ mod tests {
         let to = format!("{drive}\\multiboot\\windows\\autounattend.used.xml");
         let mut log = Log(String::new());
         std::fs::write(&from, answer_file(None, 5).unwrap()).unwrap();
-        archive_answer(&drive, 6, &mut log);
-        assert!(std::path::Path::new(&from).exists(), "another boot's");
-        archive_answer(&drive, 5, &mut log);
-        assert!(!std::path::Path::new(&from).exists());
+        copy_answer(&drive, 6, &mut log);
+        assert!(!std::path::Path::new(&to).exists(), "another boot's");
+        copy_answer(&drive, 5, &mut log);
+        // Setup reads it again at its disk step: never moved.
+        assert!(std::path::Path::new(&from).exists());
         assert!(
             std::fs::read_to_string(&to)
                 .unwrap()
                 .contains("0000000000000005")
         );
+        std::fs::remove_file(&to).unwrap();
         std::fs::write(&from, "<unattend/>").unwrap();
-        archive_answer(&drive, 5, &mut log);
-        assert!(std::path::Path::new(&from).exists(), "not ours");
+        copy_answer(&drive, 5, &mut log);
+        assert!(!std::path::Path::new(&to).exists(), "not ours");
         std::fs::remove_dir_all(&dir).unwrap();
         let _ = std::fs::remove_file(&from);
         let _ = std::fs::remove_file(&to);

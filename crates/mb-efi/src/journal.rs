@@ -13,7 +13,6 @@ use core::fmt::Write as _;
 use mb_blockdev::{BlockDevice, Slice};
 use mb_fs::DataFs;
 use mb_journal::{DEFAULT_SIZE, Journal, SESSION_MARK};
-use uefi::println;
 
 use crate::disk::UefiDisk;
 

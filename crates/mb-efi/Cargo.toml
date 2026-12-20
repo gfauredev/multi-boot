@@ -23,6 +23,7 @@ mb-journal.workspace = true
 log.workspace = true
 uefi = { workspace = true, features = ["alloc", "global_allocator"] }
 uefi-raw.workspace = true
+noto-sans-mono-bitmap.workspace = true
 
 [lints]
 workspace = true

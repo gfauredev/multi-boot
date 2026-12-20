@@ -11,12 +11,12 @@ use core::cell::RefCell;
 use mb_blockdev::{BlockDevice, Extent, ExtentMap, RamDevice, ReadAt};
 use mb_config::HandoffId;
 use mb_image::{Content, Medium};
+use uefi::Handle;
 use uefi::boot::{self as bs, LoadImageSource, OpenProtocolAttributes, OpenProtocolParams};
 use uefi::proto::BootPolicy;
 use uefi::proto::device_path::DevicePath;
 use uefi::proto::loaded_image::LoadedImage;
 use uefi::proto::media::fs::SimpleFileSystem;
-use uefi::{Handle, print, println};
 
 use crate::handoff::{self, RamDisk};
 use crate::vblk::{Shared, SharedDev, VirtualBlockIo};
@@ -138,6 +138,7 @@ fn boot_file(ctx: &mut Ctx, i: usize) -> Result<(), String> {
     drop(data);
     log::info!("starting {path}");
     crate::journal::flush();
+    crate::con::release();
     bs::start_image(h).map_err(|e| format!("{path} exited with {:?}", e.status()))
 }
 
@@ -452,6 +453,7 @@ pub fn boot(ctx: &mut Ctx, i: usize) -> Result<(), String> {
                 log::info!("starting {BOOT_FILE}");
                 // Control may never come back: persist everything now.
                 crate::journal::flush();
+                crate::con::release();
                 result =
                     bs::start_image(h).map_err(|e| format!("loader exited with {:?}", e.status()));
                 break;

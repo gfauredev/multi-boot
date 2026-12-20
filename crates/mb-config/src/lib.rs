@@ -115,6 +115,9 @@ pub struct Config {
     /// Windows Setup: write a temporary answer file that attaches the ISO
     /// (see `mb_image::windows`) before starting a Windows boot manager.
     pub windows_setup: bool,
+    /// Height of the menu's text in pixels (UEFI): `None` sizes it for the
+    /// screen (about 50 lines), `0` keeps the firmware's console font.
+    pub text_height: Option<u32>,
 }
 
 impl Default for Config {
@@ -131,6 +134,7 @@ impl Default for Config {
             log: true,
             verbose: false,
             windows_setup: true,
+            text_height: None,
         }
     }
 }
@@ -181,6 +185,13 @@ mod tests {
         assert_eq!(Config::from_json(c.to_json().as_bytes()).unwrap(), c);
         assert!(Config::from_json(br#"{"version":99}"#).is_err());
         assert!(c.windows_setup);
+        assert_eq!(c.text_height, None);
+        assert_eq!(
+            Config::from_json(br#"{"text_height":0}"#)
+                .unwrap()
+                .text_height,
+            Some(0)
+        );
         assert!(
             !Config::from_json(br#"{"windows_setup":false}"#)
                 .unwrap()

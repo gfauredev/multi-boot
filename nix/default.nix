@@ -24,7 +24,8 @@ let
   common = {
     inherit src;
     strictDeps = true;
-    version = "0.1.0";
+    # The single source: [workspace.package] in Cargo.toml (ci/version.sh).
+    version = (lib.importTOML ../Cargo.toml).workspace.package.version;
     # Reproducibility: fixed timestamps for anything embedding one.
     SOURCE_DATE_EPOCH = "1767225600";
   };
@@ -198,6 +199,8 @@ in
     # (signed with the committed test key) and the firmware for SB runs.
     inherit (sb) shim;
     sign-bundle = sb.signBundle;
+    sb-keygen = sb.keygen;
+    sign-efi = sb.signEfi;
     sb-test-bundle = sb.testBundle;
     ovmf-sb = sb.ovmf;
     ovmf-sb-vars-mok = sb.vars.mok;
@@ -263,6 +266,14 @@ in
           cd $src
           find ci -name '*.sh' -print0 | xargs -0 shellcheck nix/oracles.sh
           actionlint .github/workflows/*.yml
+          # Third-party actions: a full commit SHA, then its version tag
+          # (Dependabot updates both).
+          if grep -nE '^\s*(- )?uses:' .github/workflows/*.yml |
+            grep -vE 'uses: \./|uses: [^@ ]+@[0-9a-f]{40} # v[0-9]+(\.[0-9]+)*$'; then
+            echo "pin these actions as owner/action@<full commit SHA> # vX.Y.Z" >&2
+            exit 1
+          fi
+          bash ci/release-prune.sh --self-test
           touch $out
         '';
     clippy = craneLib.cargoClippy (

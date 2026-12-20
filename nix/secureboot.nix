@@ -75,6 +75,51 @@ let
     '';
   };
 
+  # `multiboot-sb-keygen DIR [NAME]`: a signing key pair of your own, for
+  # sign-bundle and sign-efi: DIR/key.pem (private: keep it off the stick),
+  # DIR/cert.pem, and DIR/cert.der (what MokManager or a firmware's key
+  # manager enrolls).
+  keygen = pkgs.writeShellApplication {
+    name = "multiboot-sb-keygen";
+    runtimeInputs = [
+      pkgs.openssl
+      pkgs.coreutils
+    ];
+    text = ''
+      dir=''${1:?usage: multiboot-sb-keygen DIR [NAME]}
+      name=''${2:-multiboot Secure Boot key}
+      mkdir -p "$dir"
+      if [ -e "$dir/key.pem" ]; then
+        echo "$dir/key.pem exists: not overwritten" >&2
+        exit 1
+      fi
+      (
+        umask 077
+        openssl req -new -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 \
+          -subj "/CN=$name/" -keyout "$dir/key.pem" -out "$dir/cert.pem"
+      )
+      chmod 644 "$dir/cert.pem"
+      openssl x509 -in "$dir/cert.pem" -outform DER -out "$dir/cert.der"
+      echo "private key: $dir/key.pem (keep it secret, off the stick)"
+      echo "certificate: $dir/cert.pem, $dir/cert.der (enroll this one)"
+    '';
+  };
+
+  # `multiboot-sign-efi KEY.pem CERT.pem IN.efi OUT.efi`: signs an EFI
+  # application (a tool or loader booted as a .efi image from the stick).
+  signEfi = pkgs.writeShellApplication {
+    name = "multiboot-sign-efi";
+    runtimeInputs = [ pkgs.sbsigntool ];
+    text = ''
+      key=''${1:?usage: multiboot-sign-efi KEY.pem CERT.pem IN.efi OUT.efi}
+      cert=''${2:?usage: multiboot-sign-efi KEY.pem CERT.pem IN.efi OUT.efi}
+      in=''${3:?usage: multiboot-sign-efi KEY.pem CERT.pem IN.efi OUT.efi}
+      out=''${4:?usage: multiboot-sign-efi KEY.pem CERT.pem IN.efi OUT.efi}
+      sbsign --key "$key" --cert "$cert" --output "$out" "$in"
+      sbverify --cert "$cert" "$out"
+    '';
+  };
+
   # Test-only key pair (committed on purpose; never trust it).
   testKey = ./secureboot/test-key.pem;
   testCert = ./secureboot/test-cert.pem;
@@ -110,6 +155,8 @@ in
 {
   inherit
     shim
+    keygen
+    signEfi
     signBundle
     testBundle
     signTest

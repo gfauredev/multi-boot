@@ -9,12 +9,15 @@
 #      (drives checked with independent tools)
 #   5. boot tests (QEMU/KVM + OVMF, hermetic)
 #   6. real ISOs (.github/workflows/real-isos.yml): every one on the
-#      default branch, one picked at random elsewhere
-#   7. release (.github/workflows/release.yml): published from the default
-#      branch, with the Nix build pushed to Cachix; a dry run on other
-#      branches changing the packaging; none for pull requests.
+#      default branch and for release tags, one picked at random elsewhere
+#   7. release (.github/workflows/release.yml): published when a SemVer tag
+#      (vX.Y.Z or vX.Y.Z-PRE, naming Cargo.toml's version, see
+#      ci/version.sh) is pushed, with the Nix build pushed to Cachix and old
+#      releases pruned; a dry run on branches changing the packaging; none
+#      for pull requests.
 on:
   push:
+    # Ignored for tag pushes (GitHub evaluates no path filter for tags).
     paths-ignore: ['**.md', 'docs/**']
   pull_request:
   workflow_dispatch:
@@ -24,21 +27,26 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  # Never cancel a run of the default branch: it may be releasing.
-  cancel-in-progress: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
+  # Never cancel a run of the default branch or of a tag (a release).
+  cancel-in-progress: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) && !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   checks:
     name: format, lint, build, unit tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v32
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           extra_nix_config: |
             system-features = nixos-test benchmark big-parallel kvm
             extra-substituters = https://gfauredev.cachix.org
             extra-trusted-public-keys = gfauredev.cachix.org-1:mGOZ5I0bDVatgwLhbuTasIiWpVjgCyMFjfIZEPjmQfM=
+      # Before anything long: a release tag must name Cargo.toml's version.
+      - name: Version
+        env:
+          TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+        run: ci/version.sh check "$TAG"
       - name: Format
         run: |
           ci/run.sh format nix build -L --keep-going --no-link \
@@ -62,7 +70,7 @@ jobs:
       # The previous run's total: this branch's latest, else the default
       # branch's (none on a first run: only the minimum applies).
       - name: Previous coverage
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: coverage-baseline.txt
           key: coverage-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -77,12 +85,12 @@ jobs:
           mv coverage-baseline.txt.out coverage-baseline.txt
           mkdir -p coverage && cp "$cov"/* coverage/
       - name: Upload the coverage report
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage
           path: coverage
       - name: Save coverage
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: coverage-baseline.txt
           key: coverage-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -97,7 +105,7 @@ jobs:
       fail-fast: false
       matrix:
         test:
-          [vm-payload, vm-nixos-direct, vm-nixos-window, vm-nixos-ramdisk, vm-sb-payload, vm-sb-unsigned, vm-sb-not-enrolled, vm-mbr-payload, vm-mbr-nixos-window, vm-bios-payload, vm-bios-mbr-payload, vm-bios-nixos-window, vm-windows-answer, vm-bios-windows-answer, vm-fat32-nixos-window, vm-bios-fat32-mbr-payload, vm-fat32-windows-answer, vm-img-payload, vm-bios-img-payload, vm-efi-payload, vm-ignore, vm-nondestructive, vm-bios-nondestructive, vm-persistence, vm-bios-persistence]
+          [vm-payload, vm-hidpi-payload, vm-nixos-direct, vm-nixos-window, vm-nixos-ramdisk, vm-sb-payload, vm-sb-unsigned, vm-sb-not-enrolled, vm-mbr-payload, vm-mbr-nixos-window, vm-bios-payload, vm-bios-mbr-payload, vm-bios-nixos-window, vm-windows-answer, vm-bios-windows-answer, vm-fat32-nixos-window, vm-bios-fat32-mbr-payload, vm-fat32-windows-answer, vm-img-payload, vm-bios-img-payload, vm-efi-payload, vm-ignore, vm-nondestructive, vm-bios-nondestructive, vm-persistence, vm-bios-persistence]
     steps:
       - name: Enable KVM
         run: |
@@ -108,8 +116,8 @@ jobs:
           ls -l /dev/kvm || { echo "::error title=KVM::/dev/kvm is not available on this runner"; exit 1; }
       - name: Free disk space
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-      - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v32
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           extra_nix_config: |
             system-features = nixos-test benchmark big-parallel kvm
@@ -126,8 +134,8 @@ jobs:
     needs: vm
     uses: ./.github/workflows/real-isos.yml
     with:
-      # Every ISO on the default branch, one at random elsewhere.
-      scope: ${{ (github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && 'all' || 'random' }}
+      # Every ISO on the default branch and for tags, one at random elsewhere.
+      scope: ${{ (github.event_name != 'pull_request' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/'))) && 'all' || 'random' }}
 
   release:
     name: release

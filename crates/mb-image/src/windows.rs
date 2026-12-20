@@ -12,12 +12,12 @@
 //!   nonce ties it to this boot, in case several sticks are plugged in).
 //!
 //! The helper attaches the ISO file as a virtual DVD drive (VirtDisk API),
-//! where Setup then finds `sources\install.wim`. Setup has read and cached
-//! the answer file by then (in `%WINDIR%\Panther`), so the helper moves it
-//! out of the places Setup searches, to [`USED_ANSWER_PATH`]: it would
-//! otherwise apply to any later Setup started while the stick is plugged
-//! in. Whatever is left is removed at the next menu start (and by
-//! `multiboot check --fix`). A user's own answer
+//! where Setup then finds `sources\install.wim`. The answer file stays where
+//! it is while Setup runs: Setup reads it again at its disk step (and fails
+//! to apply `DiskConfiguration` if it is gone); the helper only keeps a copy
+//! at [`USED_ANSWER_PATH`] for the report. Setup's later passes use the copy
+//! it cached in `%WINDIR%\Panther`, which comes first in its search order.
+//! The next menu start removes it (and `multiboot check --fix`). A user's own answer
 //! file, `/multiboot/autounattend.xml`, is merged in: the command is added
 //! to its `windowsPE` pass, everything else is kept.
 use alloc::format;
@@ -29,9 +29,9 @@ use mb_fs::{DataFs, Error as FsError};
 
 /// Where Setup looks for an answer file (root of a removable drive).
 pub const ANSWER_PATH: &str = "/autounattend.xml";
-/// Where the helper moves the answer file once Setup has read it: a place
-/// Setup does not search (only the root of removable drives). Kept, for
-/// reference, until the next Windows boot replaces it.
+/// Where the helper copies the answer file Setup read: a place Setup does
+/// not search (only the root of removable drives). Kept, for reference,
+/// until the next Windows boot replaces it.
 pub const USED_ANSWER_PATH: &str = "/multiboot/windows/autounattend.used.xml";
 /// The user's own answer file, merged into the temporary one.
 pub const USER_ANSWER_PATH: &str = "/multiboot/autounattend.xml";

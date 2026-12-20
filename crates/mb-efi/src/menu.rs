@@ -3,7 +3,7 @@ use core::time::Duration;
 
 use uefi::boot;
 use uefi::proto::console::text::{Key, ScanCode};
-use uefi::{print, println, system};
+use uefi::system;
 
 use crate::Ctx;
 
@@ -35,7 +35,7 @@ fn default_index(ctx: &Ctx) -> usize {
 }
 
 fn draw(ctx: &Ctx, sel: usize, countdown: Option<u32>) {
-    let _ = system::with_stdout(|o| o.clear());
+    crate::con::clear();
     println!("multiboot: select an image (Up/Down, Enter; Esc returns to the firmware)\n");
     for (i, e) in ctx.images.iter().enumerate() {
         let mark = if i == sel { '>' } else { ' ' };

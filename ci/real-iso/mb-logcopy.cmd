@@ -1,8 +1,8 @@
 @echo off
-rem Started in the background by mb-diag.cmd: keeps copies of the Setup logs
-rem on the diagnostics drive, so they survive a failed Setup. The drive is
-rem looked up on each pass: Setup re-letters drives when it partitions the
-rem target disk.
+rem Called by mb-diag.cmd (asynchronous: Setup does not wait for it): keeps
+rem copies of the Setup logs on the diagnostics drive, so they survive a
+rem failed Setup. The drive is looked up on each pass: Setup re-letters
+rem drives when it partitions the target disk.
 set /a N=0
 :loop
 set /a N+=1
@@ -23,8 +23,8 @@ set /a K=0
 for /f "usebackq delims=" %%f in ("%D%\logpaths.txt") do call :grab "%%f"
 :wait
 ping -n 3 127.0.0.1 >nul
-rem Bounded, in case Setup waits for it.
-if %N% lss 300 goto loop
+rem Until Windows PE stops (bounded: about 5 hours).
+if %N% lss 8000 goto loop
 exit /b 0
 
 :grab

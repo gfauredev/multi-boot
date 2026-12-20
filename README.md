@@ -4,7 +4,13 @@
 
 - [Usage](#usage)
   - [Boot Log (Bug Reports)](#boot-log-bug-reports)
+  - [Menu Text Size](#menu-text-size)
+- [Secure Boot](#secure-boot)
+  - [Your Own Key](#your-own-key)
+  - [Images](#images)
+  - [Firmware](#firmware)
 - [Development](#development)
+  - [Releasing](#releasing)
 - [Reference](#reference)
 
 <!--toc:end-->
@@ -20,7 +26,7 @@ legacy BIOS, **as if each had been written to the drive directly**.
   - Disk first sectors holding the BIOS boot code
 - `.iso`, `.img`, `.efi` bootable images supported
   - Linux, BSDs, Windows, MemTest86…
-- Secure Boot supported… with your own keys, imported in UEFI
+- Secure Boot supported (Microsoft-signed shim, your own key enrolled once)
 - Linux, macOS, Windows simple CLI
 - Auto persistence supported for Debian, Arch Linux, some derivatives
 
@@ -70,6 +76,83 @@ Every boot writes a detailed log to `/multiboot/log.txt` on the data partition.
 multiboot logs /dev/sdX # read last 3 sessions; -n 0 for all
 ```
 
+### Menu Text Size
+
+On UEFI, the menu draws its own text, sized for about 50 lines on the screen (24
+px on 1080p, 32 px on 1440p, 2256x1504 or 1600p, 48 px on 4K); on screens 1000
+px tall or less, the firmware's console stays. `text_height` in
+`/multiboot/config.json` sets it in pixels (20, 24, 32 or a multiple), `0` keeps
+the firmware's:
+
+```bash
+echo '{"text_height": 32}' > config.json && multiboot put /dev/sdX config.json /multiboot/config.json
+```
+
+## Secure Boot
+
+```text
+firmware (db: Microsoft UEFI CA) -> shim (signed by Microsoft) -> multiboot (MOK) -> image's loader (db or MOK)
+```
+
+```bash
+multiboot install /dev/sdX --secure-boot  # the release's bundle (Flatpak, or MB_SB_DIR=unzipped secure-boot.zip)
+```
+
+On the first boot, shim does not know multiboot's key yet and starts MokManager:
+_Enroll key from disk_, the stick's EFI partition, `ENROLLME.CER`, _Continue_,
+_Yes_, reboot. Once; or from a running Linux:
+`sudo mokutil --import ENROLLME.CER`, then confirm in MokManager at the next
+boot. Enrolling a certificate trusts everything signed by its key.
+
+### Your Own Key
+
+Trust only what you signed, rather than the release's key:
+
+```bash
+nix run .#sb-keygen -- ~/sb-keys     # key.pem (keep it off the stick), cert.pem, cert.der
+```
+
+```bash
+nix run .#sign-bundle -- ~/sb-keys/key.pem ~/sb-keys/cert.pem ./sb-bundle
+```
+
+```bash
+multiboot install /dev/sdX --secure-boot --efi-dir ./sb-bundle   # or: multiboot update … (keeps the images)
+```
+
+Then enroll its `ENROLLME.CER` (your `cert.der`) as above.
+
+### Images
+
+Under Secure Boot, shim checks each image's loader against the firmware's `db`
+and the MOK list.
+
+- **Signed by Microsoft**: Windows, and distributions booting through a
+  Microsoft-signed shim (Ubuntu, Fedora, Debian, openSUSE, RHEL, Rocky,
+  AlmaLinux…) boot as they are.
+- **Signed by someone else** (a distribution's own key): enroll its certificate
+  as a MOK (MokManager's _Enroll key from disk_, or `mokutil --import`).
+- **Unsigned** (Arch Linux, the BSDs, Memtest86+…): sign it with your key,
+  already enrolled. An `.efi` image:
+  `nix run .#sign-efi -- ~/sb-keys/key.pem ~/sb-keys/cert.pem tool.efi tool-signed.efi`,
+  then `multiboot add`. An ISO carries its loader inside
+  (`\EFI\BOOT\BOOTX64.EFI` and the El Torito EFI image): rebuild it with its
+  loader signed by your key, or turn Secure Boot off to boot it.
+
+### Firmware
+
+- Secure Boot on, in its standard (Microsoft keys) mode. On PCs that do not
+  trust third-party Microsoft-signed loaders by default (Secured-core PCs, some
+  Lenovo and Surface), enable _Allow Microsoft 3rd Party UEFI CA_ (or similar),
+  which shim needs.
+- Alternatively, own the firmware's keys: in setup mode (clear the keys in the
+  firmware setup), `sbctl create-keys && sbctl enroll-keys --microsoft` keeps
+  Microsoft's certificates (Windows, shim, graphics option ROMs) next to yours.
+  Images signed with an `sbctl` key are then in `db` and need no MOK; multiboot
+  still goes through shim.
+- `multiboot logs /dev/sdX` shows the Secure Boot state the menu found, and any
+  image Secure Boot refused.
+
 ## Development
 
 ```bash
@@ -95,6 +178,26 @@ nix run .#qemu -- disk.img   # boot a drive image in QEMU + OVMF (--bios, --secu
 ```bash
 ci/local.sh doctor           # then: ci/local.sh ci, ci/local.sh iso win11 bios, ...
 ```
+
+### Releasing
+
+The version lives in `Cargo.toml` (`[workspace.package]`); `ci/version.sh`
+copies it to `Cargo.lock` and the AppStream metainfo. A pushed SemVer tag naming
+it releases it, once the whole pipeline (every real ISO included) passes:
+
+```bash
+ci/version.sh bump minor     # or: ci/version.sh set 1.2.0; ci/version.sh check
+```
+
+```bash
+git commit -am "Release $(ci/version.sh)" && git tag "v$(ci/version.sh)" && git push origin HEAD "v$(ci/version.sh)"
+```
+
+`vX.Y.Z-rc.1` makes a pre-release. Releases are immutable (enable it in
+Settings, General, Releases): a published version is never replaced, fix forward
+with the next one. Kept: the newest release of each of the last 8 major versions
+and of the last 4 minor versions, and the last 2 releases; older releases are
+deleted, their tags kept.
 
 ## Reference
 
@@ -130,16 +233,16 @@ ci/local.sh doctor           # then: ci/local.sh ci, ci/local.sh iso win11 bios,
 **Legacy BIOS**
 
 - OSDev Wiki: [Real Mode](https://wiki.osdev.org/Real_Mode),
-  [MBR (x86)](https://wiki.osdev.org/MBR_(x86)),
-  [Disk access using the BIOS (INT 13h)](https://wiki.osdev.org/Disk_access_using_the_BIOS_(INT_13h)).
+  [MBR (x86)](<https://wiki.osdev.org/MBR_(x86)>),
+  [Disk access using the BIOS (INT 13h)](<https://wiki.osdev.org/Disk_access_using_the_BIOS_(INT_13h)>).
 - [Ralf Brown's Interrupt List](https://www.ctyme.com/rbrown.htm): every BIOS
   service, including INT 13h extensions and El Torito (AH=4Bh).
 - [SeaBIOS](https://www.seabios.org/): the open-source BIOS used by QEMU.
 - [BIOS Boot Specification 1.01](https://www.scs.stanford.edu/nyu/04fa/lab/specsbbs101.pdf)
   (Compaq, Phoenix, Intel): how a BIOS picks and starts boot devices.
-- OSDev Wiki: [Memory Map (x86)](https://wiki.osdev.org/Memory_Map_(x86))
+- OSDev Wiki: [Memory Map (x86)](<https://wiki.osdev.org/Memory_Map_(x86)>)
   (conventional memory, EBDA, the BDA word at `0x413`),
-  [Detecting Memory (x86)](https://wiki.osdev.org/Detecting_Memory_(x86))
+  [Detecting Memory (x86)](<https://wiki.osdev.org/Detecting_Memory_(x86)>)
   (E820), [Setting Up Long Mode](https://wiki.osdev.org/Setting_Up_Long_Mode),
   [A20 Line](https://wiki.osdev.org/A20_Line).
 - [Intel 64 and IA-32 Architectures Software Developer's Manuals](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html),

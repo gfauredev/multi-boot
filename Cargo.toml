@@ -57,6 +57,8 @@ serde_json = { version = "1.0", default-features = false, features = ["alloc"] }
 log = "0.4"
 uefi = { version = "0.42", default-features = false }
 uefi-raw = "0.18"
+# Pre-rasterized console font (UEFI menu, see mb-efi's con.rs); ASCII only.
+noto-sans-mono-bitmap = { version = "0.4", default-features = false, features = ["regular", "size_20", "size_24", "size_32", "unicode-basic-latin"] }
 clap = { version = "4.6", features = ["derive"] }
 anyhow = "1.0"
 getrandom = "0.4"

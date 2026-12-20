@@ -1,11 +1,18 @@
 # Keeps the GitHub Actions of .github/workflows/ at their latest versions:
 # one pull request a week, grouping every update (major versions too).
+# Actions are pinned to a full commit SHA followed by its version tag as a
+# comment (`uses: owner/action@<40 hex> # vX.Y.Z`); Dependabot moves both
+# together. The lint-scripts check refuses any other form.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    # A release only once it has been out for a week (time for a
+    # compromised or broken one to be pulled).
+    cooldown:
+      default-days: 7
     groups:
       github-actions:
         patterns: ['*']

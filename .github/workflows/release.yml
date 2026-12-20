@@ -1,5 +1,7 @@
 # Stage 7 of the ci workflow (called once every test passed): a GitHub
-# release, for every push to the default branch, with:
+# release, for every pushed SemVer tag vX.Y.Z (vX.Y.Z-PRE: a pre-release)
+# naming the version of Cargo.toml (set it with `ci/version.sh set X.Y.Z`,
+# commit, then `git tag vX.Y.Z && git push origin vX.Y.Z`), with:
 # - Linux: the static binary and the Flatpak bundle;
 # - Windows: multiboot.exe (x86_64, cross-built with Nix), tested on a
 #   Windows runner on an image file and on a VHD attached as a physical
@@ -8,10 +10,18 @@
 #   on a macOS runner on an image file and on an attached raw disk image;
 # - the Secure Boot bundle when signed, and SHA256SUMS;
 # then the Nix build (every package of x86_64-linux and the development
-# shell) pushed to the gfauredev Cachix cache.
-# On other branches, a push changing the packaging, or a manual run of ci,
-# runs everything as a dry run: every build and test, then a draft release
+# shell) pushed to the gfauredev Cachix cache, and old releases deleted
+# (ci/release-prune.sh: the newest of each of the last 8 major versions,
+# of the last 4 minor versions, and the last 2 releases are kept).
+# On branches, a push changing the packaging, or a manual run of ci, runs
+# everything as a dry run: every build and test, then a draft release
 # created, checked and deleted again; nothing is pushed to Cachix.
+#
+# Works with immutable releases (Settings, General, Releases): the release
+# is a draft until every asset is uploaded and checked, then published in
+# one step, and never changed afterwards. A published version cannot be
+# released again (its tag can never be reused): fix forward with a new
+# version.
 #
 # Secure Boot signing uses the repository secrets MB_SB_KEY (PEM private
 # key) and MB_SB_CERT (PEM certificate); without them, the release has no
@@ -37,24 +47,25 @@ jobs:
       mode: ${{ steps.mode.outputs.mode }}
       version: ${{ steps.build.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Mode
         id: mode
         env:
           BEFORE: ${{ github.event.before }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          if [ "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" ]; then
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            # Only a SemVer tag naming Cargo.toml's version releases.
+            ci/version.sh check "$GITHUB_REF_NAME"
             echo "mode=publish" >> "$GITHUB_OUTPUT"
-          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || git diff --name-only "$BEFORE" HEAD 2>/dev/null | grep -qE '^(packaging/|\.github/workflows/release\.yml|nix/|crates/mb-cli/|crates/mb-blockdev/)' ||
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || git diff --name-only "$BEFORE" HEAD 2>/dev/null | grep -qE '^(packaging/|\.github/workflows/release\.yml|ci/version\.sh|ci/release-prune\.sh|nix/|crates/mb-cli/|crates/mb-blockdev/)' ||
                ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
             echo "mode=dry-run" >> "$GITHUB_OUTPUT"
           else
             echo "mode=skip" >> "$GITHUB_OUTPUT"
           fi
-      - uses: cachix/install-nix-action@v32
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         if: steps.mode.outputs.mode != 'skip'
         with:
           extra_nix_config: |
@@ -68,6 +79,11 @@ jobs:
           cli=$(nix build --no-link --print-out-paths .#cli-static)
           install -m755 "$cli/bin/multiboot" packaging/flatpak/dist/bin/multiboot
           version=$(packaging/flatpak/dist/bin/multiboot --version | cut -d' ' -f2)
+          [ "$version" = "$(ci/version.sh)" ] || { echo "::error::the binary says $version, Cargo.toml $(ci/version.sh)"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME, binary version $version"
+            exit 1
+          fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           install -m755 "$cli/bin/multiboot" "assets/multiboot-$version-x86_64-linux"
@@ -82,12 +98,12 @@ jobs:
       - name: Test the Windows build (Wine)
         if: steps.mode.outputs.mode != 'skip'
         run: nix build -L --no-link .#checks.x86_64-linux.windows-cli
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.mode.outputs.mode != 'skip'
         with:
           name: payloads
           path: payloads
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.mode.outputs.mode != 'skip'
         with:
           name: testdata
@@ -149,7 +165,7 @@ jobs:
             run check "$img"
           fi
           flatpak uninstall --user -y --noninteractive io.github.gfauredev.multiboot
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.mode.outputs.mode != 'skip'
         with:
           name: assets-linux
@@ -162,12 +178,12 @@ jobs:
     env:
       VERSION: ${{ needs.linux.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: payloads
           path: payloads
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: testdata
           path: testdata
@@ -219,7 +235,7 @@ jobs:
           root=$(diskutil info / | awk -F: '/Part of Whole/ {gsub(/ /, "", $2); print "/dev/" $2}')
           if sudo "$mb" install "$root" --yes 2>err.txt; then exit 1; fi
           grep -q 'holds the running system' err.txt
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: assets-macos
           path: assets
@@ -234,11 +250,11 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: assets-linux
           path: assets
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: testdata
           path: testdata
@@ -297,7 +313,7 @@ jobs:
       VERSION: ${{ needs.linux.outputs.version }}
       MODE: ${{ needs.linux.outputs.mode }}
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: assets-*
           path: assets
@@ -313,10 +329,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          repo=$GITHUB_REPOSITORY
           sha=$(echo "$GITHUB_SHA" | cut -c1-8)
+          prerelease=false
+          case $VERSION in *-*) prerelease=true ;; esac
           if [ "$MODE" = publish ]; then
-            tag="v$VERSION-build.${{ github.run_number }}"
+            tag="v$VERSION"
+            # Immutable releases: a published version is final.
+            if state=$(gh api "repos/$repo/releases/tags/$tag" --jq 'if .draft then "draft" else "published" end' 2>/dev/null) &&
+              [ "$state" = published ]; then
+              echo "::error title=release::$tag is already released; releases are immutable: release a new version (ci/version.sh bump patch)"
+              exit 1
+            fi
+            # Drafts of this tag left by a failed run.
+            gh api "repos/$repo/releases?per_page=100" --jq ".[] | select(.draft and .tag_name == \"$tag\") | .id" |
+              while read -r old; do gh api -X DELETE "repos/$repo/releases/$old"; done
           else
+            # Never published: a draft creates no tag.
             tag="dry-run-${{ github.run_id }}"
           fi
           notes="multiboot $VERSION, commit $sha.
@@ -324,36 +353,64 @@ jobs:
           - Linux: \`multiboot-$VERSION-x86_64-linux\` (static), or the Flatpak: \`flatpak install --user multiboot-$VERSION-x86_64.flatpak\`, then \`flatpak run io.github.gfauredev.multiboot --help\`.
           - Windows: \`multiboot-$VERSION-x86_64-windows.exe\`, from an administrator terminal; disks are \`\\\\.\\PhysicalDriveN\` (\`Get-Disk\`).
           - macOS (Apple silicon and Intel): \`multiboot-$VERSION-macos\`, with \`sudo\`; disks are \`/dev/diskN\` (\`diskutil list\`). Downloaded with a browser, first run \`xattr -d com.apple.quarantine multiboot-$VERSION-macos\`.
+          - Check downloads with \`sha256sum -c SHA256SUMS --ignore-missing\`.
 
           See the README for usage and Secure Boot."
           id=""
           published=0
           cleanup() {
             if [ -n "$id" ] && [ "$published" = 0 ]; then
-              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" || true
+              gh api -X DELETE "repos/$repo/releases/$id" || true
             fi
           }
           trap cleanup EXIT
-          # Always create as a draft first so failed uploads or dry runs never
-          # leave a partial public release behind.
-          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -X POST \
-            -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" -f name="multiboot $VERSION (build ${{ github.run_number }})" \
-            -f body="$notes" -F draft=true -F prerelease=true --jq .id)
-          upload=$(gh api "repos/$GITHUB_REPOSITORY/releases/$id" --jq .upload_url | sed 's/{.*//')
+          # A draft first, published once every asset is there: failed
+          # uploads or dry runs never leave a partial release, and an
+          # immutable release is complete when it locks.
+          id=$(gh api "repos/$repo/releases" -X POST \
+            -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" -f name="multiboot $VERSION" \
+            -f body="$notes" -F generate_release_notes=true -F draft=true -F prerelease="$prerelease" \
+            -f make_latest="$([ "$prerelease" = true ] && echo false || echo legacy)" --jq .id)
+          upload=$(gh api "repos/$repo/releases/$id" --jq .upload_url | sed 's/{.*//')
           for f in assets/*; do
             printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | \
               curl -fsS -K - -X POST -H "Content-Type: application/octet-stream" \
                 --data-binary @"$f" "$upload?name=$(basename "$f")" > /dev/null
           done
-          gh api "repos/$GITHUB_REPOSITORY/releases/$id/assets" --jq '.[] | "\(.name) \(.size)"' | tee uploaded.txt
+          # Every asset, with its size and digest, before anything locks.
+          gh api "repos/$repo/releases/$id/assets?per_page=100" --jq '.[] | "\(.name) \(.size) \(.digest // "")"' | sort | tee uploaded.txt
           [ "$(wc -l < uploaded.txt)" -eq "$(find assets -type f | wc -l)" ]
+          for f in assets/*; do
+            n=$(basename "$f")
+            grep -qx "$n $(stat -c %s "$f") \(sha256:$(sha256sum "$f" | cut -d' ' -f1)\)\?" uploaded.txt ||
+              { echo "::error::$n: uploaded size or digest differs"; exit 1; }
+          done
           if [ "$MODE" = dry-run ]; then
             echo "::notice title=release dry run::built and tested on Linux, macOS and Windows; draft release with $(wc -l < uploaded.txt) assets created and deleted"
           else
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false > /dev/null
+            immutable=$(gh api -X PATCH "repos/$repo/releases/$id" -F draft=false --jq '.immutable // false')
             published=1
             echo "::notice title=released::$tag"
+            if [ "$immutable" != true ]; then
+              echo "::warning title=release not immutable::enable immutable releases (Settings, General, Releases) so that $tag and its assets cannot change"
+            fi
           fi
+
+  prune:
+    name: delete old releases
+    needs: [linux, publish]
+    if: needs.linux.outputs.mode == 'publish'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Prune
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ci/release-prune.sh --self-test
+          ci/release-prune.sh | tee -a "$GITHUB_STEP_SUMMARY"
 
   cachix:
     name: push the Nix build to Cachix
@@ -371,14 +428,14 @@ jobs:
           fi
       - name: Free disk space
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-      - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v32
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           extra_nix_config: |
             system-features = nixos-test benchmark big-parallel kvm
       # Substitutes from the cache and authenticates `cachix push`; the
       # pushes below are explicit.
-      - uses: cachix/cachix-action@v18
+      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
         with:
           name: gfauredev
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}

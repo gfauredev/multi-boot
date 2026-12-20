@@ -667,6 +667,7 @@ dependencies = [
  "mb-image",
  "mb-iso",
  "mb-journal",
+ "noto-sans-mono-bitmap",
  "uefi",
  "uefi-raw",
 ]
@@ -773,6 +774,12 @@ checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
 ]
+
+[[package]]
+name = "noto-sans-mono-bitmap"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09b7b72dee69e4110d1b91fb8d497c1b74a54082da5738dff84136142c4f767b"
 
 [[package]]
 name = "num-traits"

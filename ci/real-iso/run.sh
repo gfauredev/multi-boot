@@ -448,7 +448,10 @@ if [ "$kind" = windows ]; then
     loop=$($sudo losetup -f -P -r --show target.img)
     sleep 1
     for p in "$loop"p*; do
-      if $sudo "$tools/bin/ntfsls" -p /Windows/System32 "$p" 2>/dev/null | grep -qix 'ntoskrnl.exe'; then
+      # The kernel, read by path (its PE header), or listed: ntfsls alone
+      # missed it after win10 installs whose logs below say they completed.
+      if [ "$($sudo "$tools/bin/ntfscat" "$p" Windows/System32/ntoskrnl.exe 2>/dev/null | head -c 2)" = MZ ] ||
+        $sudo "$tools/bin/ntfsls" -p /Windows/System32 "$p" 2>/dev/null | grep -qix 'ntoskrnl.exe'; then
         verdict=PASS reason="Setup applied the image to the target disk ($p) and rebooted after $elapsed s"
       fi
       # Setup's logs, wherever they ended up on the target disk.
@@ -463,6 +466,10 @@ if [ "$kind" = windows ]; then
     done
     $sudo "$tools/bin/sgdisk" -p "$loop" >"$out/target-partitions.txt" 2>&1 || true
     $sudo losetup -d "$loop"
+    # Setup's own word, in its logs on the target disk.
+    if [ -z "$verdict" ] && grep -qa 'Setup has completed phase 2' "$out"/target-* 2>/dev/null; then
+      verdict=PASS reason="Setup completed its Windows PE phase (image applied, its log on the target disk) and rebooted after $elapsed s"
+    fi
     [ -n "$verdict" ] || verdict=FAIL reason="QEMU exited after $elapsed s without Windows on the target disk"
   fi
 fi
