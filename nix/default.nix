@@ -214,6 +214,9 @@ in
         ntfs3g
         gptfdisk
         python3Packages.virt-firmware
+        unzip
+        bzip2
+        xz
       ];
     };
   }

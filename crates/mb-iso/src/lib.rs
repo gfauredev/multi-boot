@@ -66,16 +66,22 @@ pub struct BootEntry {
     pub load_rba: u32,
     /// Effective byte length of the boot image (quirks resolved).
     pub image_len: u64,
+    /// The boot image is a FAT file system (an EFI system partition image).
+    pub fat: bool,
 }
 
 impl BootEntry {
+    /// An EFI boot image: an EFI platform entry, or a no-emulation entry
+    /// holding a FAT file system whatever its platform (some ISOs, e.g.
+    /// OPNsense's, tag their EFI image x86; firmware such as EDK2 exposes
+    /// every El Torito image and boots it all the same).
     pub fn is_efi(&self) -> bool {
-        self.platform == platform::EFI
+        self.platform == platform::EFI || (self.media_type == 0 && self.fat)
     }
     /// A BIOS (x86) no-emulation entry, the kind multiboot's BIOS loader
-    /// starts.
+    /// starts (not a FAT image, which is no BIOS boot code).
     pub fn is_bios_no_emulation(&self) -> bool {
-        self.platform == platform::X86 && self.bootable && self.media_type == 0
+        self.platform == platform::X86 && self.bootable && self.media_type == 0 && !self.fat
     }
     pub fn byte_offset(&self) -> u64 {
         u64::from(self.load_rba) * SECTOR
@@ -201,7 +207,7 @@ fn parse_catalog(dev: &mut impl ReadAt, offset: u64, image_len: u64) -> Result<V
         return Err(Error::Invalid("boot catalog checksum"));
     }
     let mut entries = Vec::new();
-    let mut add = |e: &[u8], plat: u8, dev: &mut dyn FnMut(&BootEntryRaw) -> u64| {
+    let mut add = |e: &[u8], plat: u8, dev: &mut dyn FnMut(&BootEntryRaw) -> (u64, bool)| {
         let raw = BootEntryRaw {
             bootable: e[0] == 0x88,
             media_type: e[1] & 0x0F,
@@ -211,7 +217,7 @@ fn parse_catalog(dev: &mut impl ReadAt, offset: u64, image_len: u64) -> Result<V
         if raw.load_rba == 0 {
             return;
         }
-        let image_len = dev(&raw);
+        let (image_len, fat) = dev(&raw);
         entries.push(BootEntry {
             platform: plat,
             bootable: raw.bootable,
@@ -220,6 +226,7 @@ fn parse_catalog(dev: &mut impl ReadAt, offset: u64, image_len: u64) -> Result<V
             sector_count: raw.sector_count,
             load_rba: raw.load_rba,
             image_len,
+            fat,
         });
     };
     let mut resolve = |r: &BootEntryRaw| effective_len(dev, r, image_len);
@@ -262,7 +269,8 @@ struct BootEntryRaw {
 
 /// Resolves the real size of a boot image: the 16-bit sector count is often
 /// 0, 1 or truncated for EFI images, so prefer the FAT BPB when it is larger.
-fn effective_len(dev: &mut impl ReadAt, r: &BootEntryRaw, image_len: u64) -> u64 {
+/// Also tells whether the image is a FAT file system.
+fn effective_len(dev: &mut impl ReadAt, r: &BootEntryRaw, image_len: u64) -> (u64, bool) {
     let off = u64::from(r.load_rba) * SECTOR;
     let declared = u64::from(r.sector_count) * 512;
     let mut bpb = [0u8; 512];
@@ -277,7 +285,7 @@ fn effective_len(dev: &mut impl ReadAt, r: &BootEntryRaw, image_len: u64) -> u64
         Some(n) => n,
         None => 0,
     };
-    len.min(image_len.saturating_sub(off))
+    (len.min(image_len.saturating_sub(off)), from_bpb.is_some())
 }
 
 /// Size in bytes of a FAT file system from its boot sector, if it looks valid.

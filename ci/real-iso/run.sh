@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Boots one real, unmodified ISO (see isos.sh) from a multiboot drive under
-# QEMU/KVM + OVMF and decides whether it reached its own environment:
-#   linux:   the live system came up far enough to ask for a DHCP lease
-#            (only userspace does that; the NIC has no option ROM, so the
-#            firmware never touches the network);
+# Boots one real, unmodified image (ISO, disk image or EFI application; see
+# isos.sh) from a multiboot drive under QEMU/KVM + OVMF and decides whether
+# it reached its own environment:
+#   linux, bsd, tool: the booted system came up far enough to ask for a
+#            DHCP lease (only an OS does that; the NIC has no option ROM, so
+#            the firmware never touches the network), or showed a screen
+#            only it shows (pass_re below: for systems that do not ask for
+#            a lease, such as Memtest86+);
 #   windows: unattended Setup found its install image (the ISO, attached by
 #            multiboot's temporary answer file and helper) and applied it to
 #            an empty target disk (checked on the disk after Setup's first
@@ -14,8 +17,9 @@
 #        sudo, unless run as root, for the Windows disk check)
 # Environment (ci/local.sh sets these for local runs, see docs/TESTING.md):
 #   WORK         scratch directory (default /mnt/real-iso)
-#   ISO_FILE     boot this ISO instead of downloading NAME's
-#   KIND         linux | windows, for an ISO_FILE whose NAME isos.sh lacks
+#   ISO_FILE     boot this image instead of downloading NAME's
+#   KIND         linux | bsd | tool | windows, for an ISO_FILE whose NAME
+#                isos.sh lacks
 #   ISO_CACHE    keep downloads in this directory and reuse them
 #   VIEW         gtk | vnc: show the VM (vnc: 127.0.0.1:5900+VNC_DISPLAY)
 #   INTERACTIVE  1: no key presses and no verdict until the VM stops (you
@@ -56,13 +60,37 @@ if [ -n "${ISO_FILE:-}" ]; then
   ISO_FILE=$(realpath "$ISO_FILE")
   kind=${KIND:-$("$here/isos.sh" "$name" 2>/dev/null | cut -d' ' -f1 || true)}
   url="local file $ISO_FILE"
+  extra=""
 else
-  read -r kind url < <("$here/isos.sh" "$name") || true
+  read -r kind url extra < <("$here/isos.sh" "$name") || true
 fi
-case $kind in linux | windows) ;; *)
-  echo "$name: unknown ISO (see ci/real-iso/isos.sh; with ISO_FILE, set KIND=linux|windows)" >&2
+case $kind in linux | bsd | tool | windows) ;; *)
+  echo "$name: unknown ISO (see ci/real-iso/isos.sh; with ISO_FILE, set KIND=linux|bsd|tool|windows)" >&2
   exit 2 ;;
 esac
+# Archive member and image type (isos.sh's key=value fields).
+member="" ext="" sha256=""
+for kv in $extra; do
+  case $kv in
+  member=*) member=${kv#member=} ;;
+  ext=*) ext=${kv#ext=} ;;
+  sha256=*) sha256=${kv#sha256=} ;;
+  esac
+done
+# The URL without query or fragment (curl sends no fragment).
+path=${url%%[?#]*}
+src=${ISO_FILE:-$path}
+src=${src%.bz2}
+src=${src%.xz}
+if [ -z "$ext" ]; then
+  case ${member:-$src} in
+  *.img | *.IMG) ext=img ;;
+  *.efi | *.EFI) ext=efi ;;
+  *) ext=iso ;;
+  esac
+fi
+# The image as copied onto the stick (/isos/NAME.EXT).
+img=$name.$ext
 interactive=${INTERACTIVE:-}
 [ -z "$interactive" ] || VIEW=${VIEW:-gtk}
 sudo=sudo
@@ -90,14 +118,42 @@ export PATH="$cli/bin:$tools/bin:$PATH"
 df -h "$work"
 
 [ -n "${ISO_FILE:-}" ] || log "downloading $url (unless cached)"
-fetch() { curl -fL --retry 5 --retry-delay 10 --no-progress-meter -o "$1" "$url"; }
-rm -f "$name.iso"
+# Downloads the image to $1, unpacking it if the URL is an archive.
+fetch() {
+  local dl=$1.download
+  curl -fL --retry 5 --retry-delay 10 --no-progress-meter -o "$dl" "$url"
+  sha256sum "$dl" | sed "s|$dl|${path##*/}|" >"$out/sha256-download.txt"
+  if [ -n "$sha256" ] && ! grep -q "^$sha256 " "$out/sha256-download.txt"; then
+    echo "${path##*/}: SHA-256 $(cut -d' ' -f1 "$out/sha256-download.txt"), the publisher's is $sha256" >&2
+    rm -f "$dl"
+    exit 1
+  fi
+  case $path in
+  *.zip)
+    local list m
+    list=$(unzip -Z1 "$dl")
+    if [ -n "$member" ]; then
+      # shellcheck disable=SC2053 # member is a glob
+      m=$(while read -r f; do [[ $f != $member ]] || echo "$f"; done <<<"$list" | head -n 1)
+    else
+      m=$(grep -iE '\.(iso|img)$' <<<"$list" | head -n 1)
+    fi
+    [ -n "$m" ] || { echo "no ${member:-.iso or .img} in ${path##*/}: $list" >&2; exit 1; }
+    log "unpacking $m"
+    unzip -p "$dl" "$m" >"$1"
+    rm "$dl" ;;
+  *.bz2) log "unpacking"; bzip2 -dc "$dl" >"$1"; rm "$dl" ;;
+  *.xz) log "unpacking"; xz -dc "$dl" >"$1"; rm "$dl" ;;
+  *) mv "$dl" "$1" ;;
+  esac
+}
+rm -f "$img"
 if [ -n "${ISO_FILE:-}" ]; then
   log "using $ISO_FILE"
-  ln -s "$ISO_FILE" "$name.iso"
+  ln -s "$ISO_FILE" "$img"
 elif [ -n "${ISO_CACHE:-}" ]; then
   mkdir -p "$ISO_CACHE"
-  cached=$ISO_CACHE/$name.iso
+  cached=$ISO_CACHE/$img
   # A new release (another URL) replaces the cached file.
   if [ -s "$cached" ] && [ "$(cat "$cached.url" 2>/dev/null)" = "$url" ]; then
     log "using the cached $cached"
@@ -106,13 +162,13 @@ elif [ -n "${ISO_CACHE:-}" ]; then
     mv "$cached.part" "$cached"
     printf '%s\n' "$url" >"$cached.url"
   fi
-  ln -s "$cached" "$name.iso"
+  ln -s "$cached" "$img"
 else
-  fetch "$name.iso"
+  fetch "$img"
 fi
-size=$(stat -L -c %s "$name.iso")
-log "ISO: $((size >> 20)) MiB"
-sha256sum "$name.iso" | tee "$out/sha256.txt"
+size=$(stat -L -c %s "$img")
+log "image: $img, $((size >> 20)) MiB"
+sha256sum "$img" | tee "$out/sha256.txt"
 
 # The multiboot drive: the ISO plus room for the file system and the ESP.
 if [ "$experiment" = gap-window ]; then
@@ -122,29 +178,34 @@ else
   truncate -s $(((size >> 30) + 2))G stick.img
   multiboot install stick.img --yes --seed 1 "${install_args[@]}"
 fi
-multiboot add stick.img "$name.iso" --dest /isos
+multiboot add stick.img "$img" --dest /isos
 echo '{"timeout": 0}' >config.json
 if [ "$experiment" = gap-window ]; then
   data_end=$(sgdisk -i 1 stick.img | sed -n 's/^Last sector: \([0-9]*\).*/\1/p')
   first=$(((data_end / 2048 + 1) * 2048))
   last=$((first + (size + 511) / 512 - 1))
-  dd if="$name.iso" of=stick.img bs=4M seek=$((first * 512)) oflag=seek_bytes conv=notrunc status=none
+  dd if="$img" of=stick.img bs=4M seek=$((first * 512)) oflag=seek_bytes conv=notrunc status=none
   sgdisk -a 1 -n "3:$first:$last" -t 3:0700 -c 3:isowindow -A 3:set:60 stick.img
   sgdisk -p stick.img
   echo '{"timeout": 0, "handoff_order": ["firmware-only"]}' >config.json
 fi
-rm "$name.iso"
+rm "$img"
 multiboot put stick.img config.json /multiboot/config.json
 multiboot explain stick.img | tee "$out/explain.txt"
 
 [ -z "$ovmf" ] || { cp "$vars" vars.fd && chmod +w vars.fd; }
 : >serial.log
+# The stick's USB controller. QEMU's xHCI fails the 384 KiB reads with
+# which FreeBSD mounts OPNsense's disk image ("CCB request completed with
+# an error", also when the image is the stick itself): EHCI for that one.
+usb='qemu-xhci'
+case $name in opnsense-img) usb='usb-ehci' ;; esac
 qemu=(qemu-system-x86_64 -enable-kvm -machine "$machine" -cpu host -smp "$(nproc)" -m 4096
   -vga std -serial file:serial.log -no-reboot
   -monitor unix:mon.sock,server=on,wait=off
-  -device qemu-xhci,id=xhci
+  -device "$usb,id=usb"
   -drive if=none,id=stick,format=raw,cache=unsafe,file=stick.img
-  -device usb-storage,bus=xhci.0,drive=stick,removable=on)
+  -device usb-storage,bus=usb.0,drive=stick,removable=on)
 [ "$experiment" != target-first ] || qemu[-5]+=",addr=0x1e" qemu[-1]+=",bootindex=0"
 # SeaBIOS boots only the first hard disk: make it the stick (Windows runs
 # add an IDE target disk, which would come first).
@@ -157,13 +218,38 @@ qemu=(qemu-system-x86_64 -enable-kvm -machine "$machine" -cpu host -smp "$(nproc
 # Seconds during which Enter is pressed (boot menus without a timeout;
 # installers asking language/country/keyboard before configuring the network).
 enter_until=50
-case $name in debian-netinst) enter_until=150 ;; esac
+# A screen that proves the system runs (OCR, case-insensitive ERE), for
+# systems that may not ask for a DHCP lease.
+pass_re=""
+# Network cards (OPNsense: LAN and WAN; it asks for a lease on WAN only).
+nics=1
+# Press a key once the ISO's loader starts ("Press any key to boot from
+# CD or DVD", Windows boot managers).
+press_key=""
+[ "$kind" != windows ] || press_key=1
+case $name in
+debian-netinst) enter_until=150 ;;
+# Its test screen (the inverted title bar reads poorly).
+memtest86plus*) pass_re='Memtest86\+|Testing: *[0-9.]+ ?[KMG]B|Test #[0-9]+ \[' ;;
+# boot> and the loader's menu start on their own; a key press would stop
+# the installer's autoinstall (DHCP) or start OPNsense's interface
+# assignment and importer dialogs.
+openbsd*)
+  enter_until=0
+  pass_re='installation program|\(I\)nstall, \(U\)pgrade' ;;
+opnsense*)
+  enter_until=0
+  nics=2
+  pass_re='\*\*\* OPNsense|OPNsense\.(localdomain|internal)' ;;
+esac
 case $kind in
-linux)
+linux | bsd | tool)
   limit=${LIMIT:-900}
-  qemu+=(-netdev user,id=n0 -device e1000,netdev=n0,romfile=
-    -object filter-dump,id=d0,netdev=n0,file=net.pcap)
-  fail_re='emergency|Kernel panic|initramfs\)|Unable to find a medium|did not show up|Dropping to|rootfs ?\]|dracut:/#'
+  for i in $(seq 0 $((nics - 1))); do
+    qemu+=(-netdev "user,id=n$i" -device "e1000,netdev=n$i,romfile="
+      -object "filter-dump,id=d$i,netdev=n$i,file=net$i.pcap")
+  done
+  fail_re='emergency|Kernel panic|initramfs\)|Unable to find a medium|did not show up|Dropping to|rootfs ?\]|dracut:/#|mountroot>|^panic:|cannot open root'
   ;;
 windows)
   # Applying the image takes hours through the emulated USB stick.
@@ -182,7 +268,7 @@ windows)
   mcopy -t -i answer.img "$here/mb-logcopy.cmd" ::mb-logcopy.cmd
   truncate -s 64G target.img
   qemu+=(-drive if=none,id=answer,format=raw,file=answer.img
-    -device usb-storage,bus=xhci.0,drive=answer,removable=on
+    -device usb-storage,bus=usb.0,drive=answer,removable=on
     -drive if=none,id=target,format=raw,cache=unsafe,file=target.img
     -device ide-hd,bus=ide.0,drive=target)
   [ "$experiment" != target-first ] ||
@@ -205,7 +291,11 @@ shot() { # take a screenshot, OCR it into ocr.txt
   fi
 }
 dhcp_seen() {
-  [ -s net.pcap ] && tcpdump -nr net.pcap 'udp port 67 or udp port 68' 2>/dev/null | grep -q .
+  local p
+  for p in net*.pcap; do
+    [ -s "$p" ] && tcpdump -nr "$p" 'udp port 67 or udp port 68' 2>/dev/null | grep -q . && return 0
+  done
+  return 1
 }
 
 case ${VIEW:-} in
@@ -243,18 +333,18 @@ while kill -0 $qpid 2>/dev/null; do
   # for 10 s right after multiboot starts the ISO's loader (its serial
   # line), never blindly later: key presses reach Setup's UI (one opened
   # Setup's "Support" link dialog; they can dismiss error dialogs).
-  if [ "$kind" = windows ] && [ -z "${pressed:-}" ] &&
+  if [ -n "$press_key" ] && [ -z "${pressed:-}" ] &&
     grep -qaE 'starting \\EFI\\BOOT|starting the El Torito' serial.log; then
     pressed=$t
     log "boot loader started after $t s: pressing a key for 10 s"
     (for _ in $(seq 20); do mon "sendkey spc"; sleep 0.5; done) &
   fi
-  if [ "$kind" = linux ] && [ $t -ge 10 ] && [ $t -lt $enter_until ] && [ $((t % 4)) -lt 2 ]; then mon "sendkey ret"; fi
+  if [ "$kind" != windows ] && [ $t -ge 10 ] && [ $t -lt $enter_until ] && [ $((t % 4)) -lt 2 ]; then mon "sendkey ret"; fi
   if grep -qa 'boot failed:' serial.log; then
     verdict=FAIL reason="multiboot reported a boot failure"
     break
   fi
-  if [ "$kind" = linux ] && dhcp_seen; then
+  if [ "$kind" != windows ] && dhcp_seen; then
     verdict=PASS reason="the booted system requested a DHCP lease after $t s"
     sleep 20
     shot $((SECONDS - start))
@@ -270,6 +360,10 @@ while kill -0 $qpid 2>/dev/null; do
   if [ $t -ge $next_shot ]; then
     shot $t
     next_shot=$((t + 30))
+    if [ -n "$pass_re" ] && grep -qiE "$pass_re" ocr.txt 2>/dev/null; then
+      verdict=PASS reason="its own screen after $t s ($(grep -m 1 -iE "$pass_re" ocr.txt | cut -c1-80))"
+      break
+    fi
     cur_ocr=$(cat ocr.txt 2>/dev/null || true)
     # Windows Setup's progress page barely changes on screen (the answer
     # file's console window covers the percentage): writes to the target
@@ -352,8 +446,11 @@ if [ "$kind" = windows ]; then
     [ -n "$verdict" ] || verdict=FAIL reason="QEMU exited after $elapsed s without Windows on the target disk"
   fi
 fi
-if [ -z "$verdict" ] && [ "$kind" = linux ] && dhcp_seen; then
+if [ -z "$verdict" ] && [ "$kind" != windows ] && dhcp_seen; then
   verdict=PASS reason="the booted system requested a DHCP lease (VM stopped after $elapsed s)"
+fi
+if [ -z "$verdict" ] && [ -n "$pass_re" ] && grep -qiE "$pass_re" ocr.txt 2>/dev/null; then
+  verdict=PASS reason="its own screen (VM stopped after $elapsed s)"
 fi
 [ -n "$verdict" ] || verdict=FAIL reason="the VM stopped after $elapsed s"
 

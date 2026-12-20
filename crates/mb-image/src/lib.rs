@@ -7,6 +7,7 @@
 extern crate alloc;
 
 pub mod content;
+pub mod freebsd;
 pub mod persist;
 pub mod scan;
 pub mod windows;
@@ -443,6 +444,7 @@ mod tests {
                 sector_count: 0,
                 load_rba: 40,
                 image_len: 1 << 20,
+                fat: true,
             }],
             hybrid: Hybrid::default(),
             has_joliet: false,
@@ -608,10 +610,20 @@ mod tests {
             plan(&f, &env(), &Config::default()).unwrap().medium,
             Medium::Disk
         );
+        // An x86 entry: BIOS boot code is not bootable here, a FAT image
+        // (an EFI image tagged x86, as OPNsense's) is.
+        let mut i = iso();
+        i.boot_entries[0].platform = 0;
+        i.boot_entries[0].fat = false;
+        f.content = Ok(Content::Iso(i));
+        assert!(plan(&f, &env(), &Config::default()).is_err());
         let mut i = iso();
         i.boot_entries[0].platform = 0;
         f.content = Ok(Content::Iso(i));
-        assert!(plan(&f, &env(), &Config::default()).is_err());
+        assert_eq!(
+            plan(&f, &env(), &Config::default()).unwrap().medium,
+            Medium::Cd
+        );
     }
 
     #[test]

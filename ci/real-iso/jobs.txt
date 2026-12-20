@@ -11,6 +11,12 @@ debian-netinst       uefi
 nixos                uefi
 almalinux            uefi
 opensuse-tumbleweed  uefi
+memtest86plus        uefi
+memtest86plus-efi    uefi
+openbsd              uefi
+openbsd-img          uefi
+opnsense             uefi
+opnsense-img         uefi
 win10                uefi
 win11                uefi
 # Secure Boot with the current installers signed for it.

@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
-# Catalogue of real, unmodified ISOs used by ci/real-iso/run.sh.
-# Usage: isos.sh NAME  ->  prints "KIND URL" (KIND: linux | windows).
+# Catalogue of real, unmodified images used by ci/real-iso/run.sh.
+# Usage: isos.sh NAME  ->  prints "KIND URL [member=GLOB] [ext=EXT] [sha256=HEX]"
+#   KIND: linux | bsd | tool (booted until DHCP or a known screen, see
+#         run.sh) | windows (unattended Setup);
+#   URL: the image, or a .zip, .bz2 or .xz holding it;
+#   member: the file to take from a .zip (default: its only .iso/.img);
+#   ext: iso | img | efi, the image type (default: from the URL);
+#   sha256: the download's checksum, from the publisher (checked).
 # Versioned file names are resolved from the official directory listings so
 # the tests follow current releases.
 set -euo pipefail
@@ -51,6 +57,31 @@ opensuse-tumbleweed)
   # Network installer (linuxrc, then YaST) of the newest snapshot.
   base=https://download.opensuse.org/tumbleweed/iso/
   echo "linux $base$(latest $base 'openSUSE-Tumbleweed-NET-x86_64-Snapshot[0-9]+-Media\.iso')" ;;
+memtest86plus | memtest86plus-efi)
+  # Memtest86+ (memtest.org): the ISO, or the bare EFI application.
+  v=$(curl -fsSL https://www.memtest.org/ | grep -oE 'download/v[0-9.]+/' | sort -uV | tail -n 1)
+  base=https://www.memtest.org/$v
+  if [ "$1" = memtest86plus ]; then
+    echo "tool $base$(latest "$base/sha256sum.txt" 'mt86plus_[0-9.]+_x86_64\.iso\.zip') member=memtest.iso"
+  else
+    echo "tool $base$(latest "$base/sha256sum.txt" 'mt86plus_[0-9.]+\.binaries\.zip') member=mt86p_*_x86_64 ext=efi"
+  fi ;;
+openbsd | openbsd-img)
+  # Installer of the newest release: the CD image, or the disk image.
+  rel=https://cdn.openbsd.org/pub/OpenBSD/
+  v=$(curl -fsSL $rel | grep -oE 'href="[0-9]+\.[0-9]+/"' | grep -oE '[0-9]+\.[0-9]+' | sort -V | tail -n 1)
+  ext=iso
+  [ "$1" = openbsd ] || ext=img
+  echo "bsd $rel$v/amd64/install${v//./}.$ext" ;;
+opnsense | opnsense-img)
+  # Newest release: the installer ISO (live system), or the VGA disk image.
+  rel=https://pkg.opnsense.org/releases/
+  v=$(curl -fsSL $rel | grep -oE 'href="[0-9]+\.[0-9]+/"' | grep -oE '[0-9]+\.[0-9]+' | sort -V | tail -n 1)
+  if [ "$1" = opnsense ]; then
+    echo "bsd $rel$v/OPNsense-$v-dvd-amd64.iso.bz2"
+  else
+    echo "bsd $rel$v/OPNsense-$v-vga-amd64.img.bz2"
+  fi ;;
 win10)
   # Windows 10 Enterprise 22H2, evaluation edition (en-US), from Microsoft.
   echo "windows https://go.microsoft.com/fwlink/?linkid=2208844&clcid=0x409&culture=en-us&country=US" ;;

@@ -33,13 +33,13 @@ Usage: ci/local.sh COMMAND [ARGS]
                      --tcg emulates the CPU in software (no /dev/kvm needed, 10-50x slower)
   iso NAME [EXP]     boot one real ISO (EXP: bios, secure-boot, ...); options:
                        --iso FILE       use this ISO instead of downloading
-                       --kind K         linux | windows (for --iso outside the catalogue)
+                       --kind K         linux | bsd | tool | windows (for --iso outside the catalogue)
                        --view gtk|vnc   show the VM while it runs
                        --interactive    you drive the VM (no key presses, no time limit)
                        --limit SECONDS  stop after this long
                        --refresh        download the ISO again
   isos [SET...]      run several real-ISO jobs one after the other; SET: all (default),
-                     linux, windows, bios, secure-boot, uefi, or job names (win10-bios)
+                     linux (every non-Windows job), windows, bios, secure-boot, uefi, or job names (win10-bios)
   ci                 check, then vm (everything CI runs on each push)
   results            summarize the latest results
   pack               archive the results (logs, screenshots) into one .tar.gz to share
@@ -249,7 +249,7 @@ cmd_iso() {
   while [ $# -gt 0 ]; do
     case $1 in
       --iso) envs+=("ISO_FILE=$(realpath "${2:?--iso needs a file}")"); shift ;;
-      --kind) kind=${2:?--kind needs linux or windows}; envs+=("KIND=$kind"); shift ;;
+      --kind) kind=${2:?--kind needs linux, bsd, tool or windows}; envs+=("KIND=$kind"); shift ;;
       --view) envs+=("VIEW=${2:?--view needs gtk or vnc}"); shift ;;
       --interactive) envs+=(INTERACTIVE=1) ;;
       --limit) envs+=("LIMIT=${2:?--limit needs seconds}"); shift ;;
@@ -261,7 +261,7 @@ cmd_iso() {
   done
   [ -n "$name" ] || die "iso: which ISO? (ci/local.sh list)"
   need_kvm
-  [ -z "$refresh" ] || rm -f "$dir/isos/$name.iso" "$dir/isos/$name.iso.url"
+  [ -z "$refresh" ] || rm -f "$dir/isos/$name".{iso,img,efi} "$dir/isos/$name".{iso,img,efi}.url
   ! is_windows "$name" "$kind" || sudo_keepalive
   run_iso "$name" "${exp:-uefi}" "${envs[@]}"
 }

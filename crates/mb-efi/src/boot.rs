@@ -14,6 +14,7 @@ use mb_image::{Content, Medium};
 use uefi::boot::{self as bs, LoadImageSource, OpenProtocolAttributes, OpenProtocolParams};
 use uefi::proto::BootPolicy;
 use uefi::proto::device_path::DevicePath;
+use uefi::proto::loaded_image::LoadedImage;
 use uefi::proto::media::fs::SimpleFileSystem;
 use uefi::{Handle, print, println};
 
@@ -275,12 +276,17 @@ pub fn boot(ctx: &mut Ctx, i: usize) -> Result<(), String> {
     // partition), so Windows gets no window.
     let loader = uefi::CString16::try_from(BOOT_FILE).map_err(|_| "file name")?;
     // (ISOs only: the helper attaches an ISO.)
+    let loader_image = candidates
+        .iter()
+        .find_map(|c| crate::secureboot::read_file(c, &loader));
     let windows_loader = iso.is_some()
-        && candidates
-            .iter()
-            .find_map(|c| crate::secureboot::read_file(c, &loader))
+        && loader_image
             .as_deref()
             .is_some_and(mb_image::windows::is_windows_efi_loader);
+    let freebsd_loader = loader_image
+        .as_deref()
+        .is_some_and(mb_image::freebsd::is_freebsd_efi_loader);
+    drop(loader_image);
 
     // 3. Handoff.
     let mut window = false;
@@ -396,6 +402,14 @@ pub fn boot(ctx: &mut Ctx, i: usize) -> Result<(), String> {
     }
 
     // 4. Start the image's own loader, as the firmware boot manager would.
+    // A FreeBSD loader gets a tunable that lets GEOM accept the window
+    // (see mb_image::freebsd); UCS-2, NUL-terminated, alive until it returns.
+    let options: Option<Vec<u16>> = (window && freebsd_loader).then(|| {
+        mb_image::freebsd::LOADER_OPTIONS
+            .encode_utf16()
+            .chain([0])
+            .collect()
+    });
     let mut result = Err(format!("no {BOOT_FILE} found on the image"));
     for c in &candidates {
         if crate::secureboot::shim_present() {
@@ -421,6 +435,20 @@ pub fn boot(ctx: &mut Ctx, i: usize) -> Result<(), String> {
         };
         match bs::load_image(bs::image_handle(), src) {
             Ok(h) => {
+                if let Some(o) = &options {
+                    match bs::open_protocol_exclusive::<LoadedImage>(h) {
+                        Ok(mut li) => {
+                            // SAFETY: `options` outlives start_image below
+                            // and is not changed meanwhile.
+                            unsafe { li.set_load_options(o.as_ptr().cast(), (o.len() * 2) as u32) };
+                            log::info!(
+                                "FreeBSD loader: load options {:?}",
+                                mb_image::freebsd::LOADER_OPTIONS
+                            );
+                        }
+                        Err(e) => log::warn!("FreeBSD loader: no load options ({e:?})"),
+                    }
+                }
                 log::info!("starting {BOOT_FILE}");
                 // Control may never come back: persist everything now.
                 crate::journal::flush();

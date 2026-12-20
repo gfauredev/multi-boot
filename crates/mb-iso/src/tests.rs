@@ -94,6 +94,36 @@ fn probe_el_torito() {
     assert!(!info.hybrid.gpt);
 }
 
+/// OPNsense's ISOs tag their EFI image (a FAT file system) x86, in the
+/// default entry's platform: it is still an EFI entry, and not BIOS boot
+/// code; the other x86 entry stays the BIOS one.
+#[test]
+fn fat_image_tagged_x86_is_efi() {
+    let mut d = sample(false);
+    let mut cat = [0u8; 2048];
+    d.read_blocks(20, &mut cat).unwrap();
+    cat[65] = platform::X86;
+    d.write_blocks(20, &cat).unwrap();
+    let len = d.size();
+    let info = probe(&mut d, len).unwrap();
+    assert!(
+        info.boot_entries
+            .iter()
+            .all(|e| e.platform == platform::X86)
+    );
+    let efi: Vec<_> = info.efi_entries().collect();
+    assert_eq!(efi.len(), 1);
+    assert_eq!(efi[0].load_rba, 40);
+    assert!(info.uefi_bootable());
+    let bios: Vec<_> = info
+        .boot_entries
+        .iter()
+        .filter(|e| e.is_bios_no_emulation())
+        .collect();
+    assert_eq!(bios.len(), 1);
+    assert_eq!(bios[0].load_rba, 30);
+}
+
 #[test]
 fn probe_hybrid_gpt() {
     let mut d = sample(true);
