@@ -192,10 +192,13 @@ attach() {
 system_disk() {
   case $(uname -s) in
     Linux)
-      # The device of / (its parent disk, if a partition), found by number:
-      # the mount source may be a name like /dev/root.
-      lsblk -rno KNAME,MAJ:MIN,PKNAME | awk -v mm="$(findmnt -no MAJ:MIN / | tr -d ' ')" \
-        '$2 == mm { print "/dev/" ($3 != "" ? $3 : $1); exit }'
+      # The device of / (its parent disk, if a partition), found by number
+      # in sysfs: the mount source may be a name like /dev/root, and lsblk
+      # does not always name the parent.
+      local d
+      d=$(readlink -f "/sys/dev/block/$(findmnt -no MAJ:MIN / | tr -d ' ')")
+      [ -e "$d/partition" ] && d=$(dirname "$d")
+      echo "/dev/$(basename "$d")"
       ;;
     Darwin) diskutil info / | awk -F: '/Part of Whole/ {gsub(/ /, "", $2); print "/dev/" $2}' ;;
   esac
