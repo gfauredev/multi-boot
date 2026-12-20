@@ -103,12 +103,73 @@ opnsense | opnsense-img)
   else
     echo "bsd $rel$v/OPNsense-$v-vga-amd64.img.bz2"
   fi ;;
+proxmox-ve)
+  # Installer of the newest release: it finds its medium by an ID file.
+  base=https://enterprise.proxmox.com/iso/
+  f=$(latest $base 'proxmox-ve_[0-9.]+-[0-9]+\.iso')
+  sum=$(curl -fsSL ${base}SHA256SUMS | awk -v f="$f" '$2 == f { print $1 }')
+  echo "linux $base$f sha256=$sum" ;;
+truenas)
+  # Installer of the newest release (not a beta, RC or nightly): it looks
+  # for its medium by ID too.
+  base=https://download.sys.truenas.net/
+  path=$(curl -fsSL $base | grep -oE 'href="[^"]*/TrueNAS-[-A-Z]*[0-9][0-9.]*\.iso"' |
+    sed 's/^href="//; s/"$//' | grep -viE 'beta|rc|alpha|nightl|master' |
+    awk -F/ '{ v = $NF; sub(/^TrueNAS-(SCALE-)?/, "", v); print v, $0 }' |
+    sort -V | tail -n 1 | cut -d' ' -f2)
+  echo "linux $base$path sha256=$(curl -fsSL "$base$path.sha256" | grep -oE '^[0-9a-f]{64}')" ;;
+alpine)
+  # Standard ISO (live, from RAM) of the newest stable release.
+  base=https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86_64/
+  f=$(latest $base 'alpine-standard-[0-9.]+-x86_64\.iso')
+  echo "linux $base$f sha256=$(curl -fsSL "$base$f.sha256" | cut -d' ' -f1)" ;;
+void)
+  # Live image (base, glibc) of the current release.
+  base=https://repo-default.voidlinux.org/live/current/
+  f=$(latest $base 'void-live-x86_64-[0-9]+-base\.iso')
+  sum=$(curl -fsSL ${base}sha256sum.txt | sed -n "s/^SHA256 ($f) = \([0-9a-f]*\)$/\1/p")
+  echo "linux $base$f sha256=$sum" ;;
+tails)
+  # The ISO (hybrid; live-boot finds its medium) named by Tails' own update
+  # description, with its checksum.
+  json=$(curl -fsSL https://tails.net/install/v2/Tails/amd64/stable/latest.json | tr -d ' \n')
+  entry=$(grep -oE '"sha256":"[0-9a-f]{64}","size":[0-9]+,"url":"[^"]*\.iso"' <<<"$json" | head -n 1)
+  url=${entry##*\"url\":\"} url=${url%\"}
+  echo "linux $url sha256=$(grep -oE '[0-9a-f]{64}' <<<"$entry")" ;;
+kali)
+  # Live ISO (hybrid, Debian live-boot) of the current release.
+  base=https://cdimage.kali.org/current/
+  f=$(latest $base 'kali-linux-[0-9.]+[a-z]?-live-amd64\.iso')
+  sum=$(curl -fsSL ${base}SHA256SUMS | awk -v f="$f" '$2 == f { print $1 }')
+  echo "linux $base$f sha256=$sum" ;;
+pop-os)
+  # Live ISO (systemd-boot under UEFI) of the newest LTS build, from the
+  # API Pop!_OS' own downloads use.
+  y=$(date -u +%y)
+  for v in "$y.04" "$((10#$y - 2)).04" "$((10#$y - 4)).04"; do
+    info=$(curl -fsS "https://api.pop-os.org/builds/$v/intel" 2>/dev/null) || continue
+    grep -q '"url"' <<<"$info" && break
+  done
+  url=$(grep -oE '"url":"[^"]*\.iso"' <<<"$info" | cut -d'"' -f4)
+  echo "linux $url sha256=$(grep -oE '"sha_sum":"[0-9a-f]{64}"' <<<"$info" | cut -d'"' -f4)" ;;
+freedos)
+  # Legacy CD of the newest release: a 1.44 MB El Torito diskette image
+  # (floppy emulation, BIOS only) that boots FreeDOS.
+  rel=https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/
+  v=$(curl -fsSL $rel | grep -oE 'href="[0-9]+\.[0-9]+/"' | grep -oE '[0-9]+\.[0-9]+' | sort -V | tail -n 1)
+  f=FD${v//./}-LegacyCD.zip
+  sum=$(curl -fsSL "$rel$v/verify.txt" | awk -v f="$f" '$2 == f && length($1) == 64 { print $1 }')
+  echo "tool $rel$v/$f member=FD${v//./}LGCY.iso sha256=$sum" ;;
 win10)
   # Windows 10 Enterprise 22H2, evaluation edition (en-US), from Microsoft.
   echo "windows https://go.microsoft.com/fwlink/?linkid=2208844&clcid=0x409&culture=en-us&country=US" ;;
 win11)
   # Windows 11 Enterprise 24H2, evaluation edition (en-US), from Microsoft.
   echo "windows https://go.microsoft.com/fwlink/?linkid=2289031&clcid=0x409&culture=en-us&country=US" ;;
+winserver2025)
+  # Windows Server 2025, evaluation edition (en-US), from Microsoft; the
+  # answer file installs image 1 (Standard, Server Core).
+  echo "windows https://go.microsoft.com/fwlink/?linkid=2293312&clcid=0x409&culture=en-us&country=US" ;;
 *)
   echo "unknown ISO: $1" >&2; exit 2 ;;
 esac

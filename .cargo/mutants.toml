@@ -1,0 +1,6 @@
+# cargo-mutants (.github/workflows/mutants.yml): the pure library crates,
+# whose unit tests should notice any change of behavior.
+# Formatting for humans only (Debug, Display).
+exclude_re = ["impl (Debug|Display) for", "::fmt$"]
+# Slow runners: some tests do real I/O on image files.
+timeout_multiplier = 3.0

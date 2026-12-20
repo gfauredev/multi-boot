@@ -232,3 +232,26 @@ mod props {
         }
     }
 }
+
+#[test]
+fn bios_floppy_geometry() {
+    let e = |platform, bootable, media_type| BootEntry {
+        platform,
+        bootable,
+        media_type,
+        load_segment: 0,
+        sector_count: 1,
+        load_rba: 144,
+        image_len: 512,
+        fat: true,
+    };
+    assert_eq!(e(platform::X86, true, 1).bios_floppy(), Some((2, 15, 2400)));
+    assert_eq!(e(platform::X86, true, 2).bios_floppy(), Some((2, 18, 2880)));
+    assert_eq!(e(platform::X86, true, 3).bios_floppy(), Some((2, 36, 5760)));
+    assert_eq!(e(platform::X86, true, 0).bios_floppy(), None);
+    assert_eq!(e(platform::X86, true, 4).bios_floppy(), None);
+    assert_eq!(e(platform::X86, false, 2).bios_floppy(), None);
+    assert_eq!(e(platform::EFI, true, 2).bios_floppy(), None);
+    // A floppy image is no EFI image, even a FAT one.
+    assert!(!e(platform::X86, true, 2).is_efi());
+}

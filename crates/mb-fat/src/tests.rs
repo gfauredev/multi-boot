@@ -292,3 +292,39 @@ fn clean_bit_while_writing() {
     assert!(!clean(&mut fs));
     assert!(fs.shrink(u64::MAX).is_err());
 }
+
+#[test]
+fn contiguous_aligned() {
+    let mut fs = fresh(64, Some(512));
+    let mut root = fs.root();
+    for phase in [0u64, 512, 1536] {
+        // A one-byte file first, so the next free cluster is rarely aligned.
+        fs.write_file(&mut root, &format!("pad{phase}"), b"x")
+            .unwrap();
+        let f = fs
+            .create_contiguous_aligned(&mut root, &format!("f{phase}"), 3 * 4096, phase, 4096)
+            .unwrap();
+        let ext = fs.extents(&f).unwrap();
+        assert_eq!(ext.len(), 1);
+        assert_eq!((phase + ext[0].disk_offset) % 4096, 0, "phase {phase}");
+    }
+}
+
+#[test]
+fn entries_written_after_their_clusters() {
+    // Before any sync, the FAT on disk already allocates what a new
+    // directory entry points to (a power cut must never leave an entry
+    // pointing to a free cluster).
+    let mut fs = fresh(64, Some(512));
+    let mut root = fs.root();
+    let d = fs.mkdir(&mut root, "persistence").unwrap();
+    let f = fs.write_file(&mut root, "big.bin", &[7u8; 5000]).unwrap();
+    for c in [d.first_cluster, f.first_cluster] {
+        for copy in 0..fs.bpb.fats {
+            let at = fs.fat_base(copy) + u64::from(c) * 4;
+            let mut e = [0u8; 4];
+            fs.device().read_at(at, &mut e).unwrap();
+            assert_ne!(u32::from_le_bytes(e) & MASK, 0, "cluster {c}, FAT {copy}");
+        }
+    }
+}

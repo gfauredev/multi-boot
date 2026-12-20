@@ -228,6 +228,8 @@ nics=1
 press_key=""
 # A prompt on the serial console answered once with Enter (its last line).
 serial_enter=""
+# More failure screens (OCR, ERE) for this image.
+extra_fail=""
 [ "$kind" != windows ] || press_key=1
 case $name in
 debian-netinst) enter_until=150 ;;
@@ -253,6 +255,22 @@ freebsd*)
 # Windows PE: its boot manager asks for a key, then PE brings the network
 # up (DHCP).
 hirens*) press_key=1 ;;
+# Installers that look for their medium by an ID file; their failure
+# screens. TrueNAS shows its console menu (Enter picks Install/Upgrade, the
+# next screen asks for the destination disk) and asks for no lease.
+proxmox-ve) extra_fail='no device with valid ISO found|check your installation medium' ;;
+truenas)
+  extra_fail='no device with valid ISO found'
+  pass_re='Install/Upgrade|Choose destination media|TrueNAS.*(Install|Console Setup)' ;;
+# Live systems that ask for no lease before a login: their login prompt.
+# Tails brings the network up only once its Welcome Screen is done.
+alpine) pass_re='localhost login:|Welcome to Alpine' ;;
+void) pass_re='void-live login:' ;;
+tails) pass_re='Welcome to Tails|Start Tails' ;;
+# The diskette image's installer (OCR reads the O as a zero).
+freedos)
+  enter_until=0
+  pass_re='Free ?D[O0]S [0-9.]+ - Install|preferred language' ;;
 esac
 case $kind in
 linux | bsd | tool)
@@ -264,6 +282,7 @@ linux | bsd | tool)
       -object "filter-dump,id=d$i,netdev=n$i,file=net$i.pcap")
   done
   fail_re='emergency|Kernel panic|initramfs\)|Unable to find a medium|did not show up|Dropping to|rootfs ?\]|dracut:/#|mountroot>|^panic:|cannot open root'
+  [ -z "$extra_fail" ] || fail_re+="|$extra_fail"
   ;;
 windows)
   # Applying the image takes hours through the emulated USB stick.

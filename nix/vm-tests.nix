@@ -1,8 +1,9 @@
-# End-to-end boots under QEMU/KVM with OVMF (x86_64). Each test builds a
-# drive image with the host tool, boots it from an emulated USB stick and
-# checks the serial console. These need the `kvm` system feature, unless
-# `tcg` is set: then QEMU emulates the CPU in software (10-50x slower; fine
-# for the small payloads, too slow for real installers).
+# End-to-end boots under QEMU/KVM with OVMF (x86_64; also aarch64 and ia32
+# UEFI with QEMU's own edk2 builds). Each test builds a drive image with the
+# host tool, boots it from an emulated USB stick and checks the serial
+# console. These need the `kvm` system feature, unless `tcg` is set: then
+# QEMU emulates the CPU in software (10-50x slower; fine for the small
+# payloads, too slow for real installers). aarch64 is always emulated.
 {
   pkgs,
   lib ? pkgs.lib,
@@ -32,6 +33,10 @@ let
       fat32 ? false,
       # Legacy BIOS (SeaBIOS) instead of UEFI.
       bios ? false,
+      # UEFI architecture: x86_64; aarch64 (virt machine, emulated CPU,
+      # QEMU's edk2 AAVMF); ia32 (QEMU's edk2 OVMF IA32, 32-bit firmware on
+      # the 64-bit machine).
+      arch ? "x86_64",
       # Screen resolution the firmware picks, "WIDTHxHEIGHT" (default:
       # OVMF's 1280x800).
       display ? null,
@@ -43,11 +48,33 @@ let
       after ? "",
     }:
     let
-      fw = if sbVars == null then ovmf else sb.ovmf;
-      vars = if sbVars == null then "${ovmf}/FV/OVMF_VARS.fd" else sbVars;
+      aarch64 = arch == "aarch64";
+      emulated = tcg || aarch64;
+      edk2 = "${pkgs.qemu}/share/qemu";
+      code =
+        if aarch64 then
+          "${edk2}/edk2-aarch64-code.fd"
+        else if arch == "ia32" then
+          "${edk2}/edk2-i386-code.fd"
+        else if sbVars == null then
+          "${ovmf}/FV/OVMF_CODE.fd"
+        else
+          "${sb.ovmf}/FV/OVMF_CODE.fd";
+      vars =
+        if aarch64 then
+          "${edk2}/edk2-arm-vars.fd"
+        else if arch == "ia32" then
+          "${edk2}/edk2-i386-vars.fd"
+        else if sbVars == null then
+          "${ovmf}/FV/OVMF_VARS.fd"
+        else
+          sbVars;
+      qemu = if aarch64 then "qemu-system-aarch64" else "qemu-system-x86_64";
       # Secure Boot OVMF needs SMM, with the flash only writable from it.
       machine =
-        if sbVars == null then
+        if aarch64 then
+          "-machine virt"
+        else if sbVars == null then
           "-machine q35"
         else
           "-machine q35,smm=on -global driver=cfi.pflash01,property=secure,value=on";
@@ -55,8 +82,8 @@ let
         if bios then
           ""
         else
-          "-drive if=pflash,format=raw,unit=0,readonly=on,file=${fw}/FV/OVMF_CODE.fd -drive if=pflash,format=raw,unit=1,file=vars.fd";
-      accel = if tcg then "-accel tcg -cpu max" else "-enable-kvm -cpu host";
+          "-drive if=pflash,format=raw,unit=0,readonly=on,file=${code} -drive if=pflash,format=raw,unit=1,file=vars.fd";
+      accel = if emulated then "-accel tcg -cpu max" else "-enable-kvm -cpu host";
       vga = lib.optionalString (display != null) (
         let
           wh = lib.splitString "x" display;
@@ -72,7 +99,7 @@ let
       {
         nativeBuildInputs = [
           cli
-          pkgs.qemu_kvm
+          (if aarch64 then pkgs.qemu else pkgs.qemu_kvm)
           pkgs.gnugrep
           pkgs.coreutils
           pkgs.gptfdisk
@@ -82,7 +109,7 @@ let
           pkgs.util-linux
           pkgs.e2fsprogs
         ];
-        requiredSystemFeatures = lib.optional (!tcg) "kvm";
+        requiredSystemFeatures = lib.optional (!emulated) "kvm";
         passAsFile = [ "configJson" ];
         configJson = builtins.toJSON ({ timeout = 0; } // config);
       }
@@ -113,14 +140,14 @@ let
         }
         cp ${vars} vars.fd; chmod +w vars.fd
         touch serial.log
-        qemu-system-x86_64 ${accel} ${machine} -m ${toString mem} -smp 2 ${vga} \
+        ${qemu} ${accel} ${machine} -m ${toString mem} -smp 2 ${vga} \
           -display none -monitor none -serial file:serial.log -no-reboot \
           ${fwArgs} \
           -device qemu-xhci -drive if=none,id=stick,format=raw,file=disk.img \
           -device usb-storage,drive=stick,removable=on &
         qemu=$!
         # Stop early on success or on a terminal failure in the guest.
-        for _ in $(seq 1 ${toString (if tcg then 1800 else 450)}); do
+        for _ in $(seq 1 ${toString (if emulated then 1800 else 450)}); do
           kill -0 $qemu 2>/dev/null || break
           if grep -qaE '${expect}|You are in emergency mode|Kernel panic|boot failed:|error:' serial.log; then
             sleep 5; break
@@ -229,6 +256,14 @@ let
     sgdisk -i "$n" disk.img | grep -qi 'Linux filesystem'
     multiboot check disk.img --fix
     if sgdisk -p disk.img | grep -q mb-window; then echo "windows not removed"; exit 1; fi
+  '';
+  # The boot log of another architecture's menu.
+  archChecks = arch: loader: ''
+    multiboot logs disk.img -n 0 | tee $out/boot-log.txt
+    for want in '=== multiboot session [0-9]* === .* (${arch})' 'booting /isos/test.iso' \
+        'starting .EFI.BOOT.${loader}.EFI'; do
+      grep -q -- "$want" $out/boot-log.txt || { echo "boot log lacks: $want"; exit 1; }
+    done
   '';
   persistenceSetup = ''
     multiboot persistence disk.img /isos/test.iso --size 16M
@@ -383,6 +418,24 @@ in
     '';
   };
 
+  # The other UEFI architectures: the menu built for aarch64 (AAVMF, on
+  # the emulated virt machine) and for ia32 (32-bit OVMF) finds the ISO and
+  # starts its loader for that architecture through the virtual CD.
+  vm-aa64-payload = mkTest {
+    name = "aa64-payload";
+    iso = isos.payloadAll;
+    arch = "aarch64";
+    expect = "MB-PAYLOAD-OK";
+    after = archChecks "aarch64" "BOOTAA64";
+  };
+  vm-ia32-payload = mkTest {
+    name = "ia32-payload";
+    iso = isos.payloadAll;
+    arch = "ia32";
+    expect = "MB-PAYLOAD-OK";
+    after = archChecks "ia32" "BOOTIA32";
+  };
+
   # A high-density screen (a 3:2 laptop panel): the menu draws its own,
   # larger text (mb-efi's con.rs), mirrored to the serial console, and
   # gives the screen back before the loader starts.
@@ -482,6 +535,20 @@ in
           'El Torito BIOS image' 'partition window added' 'starting the El Torito boot image'; do
         grep -q -- "$want" $out/boot-log.txt || { echo "boot log lacks: $want"; exit 1; }
       done
+    '';
+  };
+
+  # Legacy BIOS, an El Torito diskette image (floppy emulation): drive 0x00
+  # with a 1.44 MB diskette's geometry, read-only.
+  vm-bios-floppy-payload = mkTest {
+    name = "bios-floppy-payload";
+    iso = isos.biosFloppy;
+    bios = true;
+    expect = "MB-FLOPPY-PAYLOAD-OK";
+    after = ''
+      multiboot logs disk.img -n 0 | tee $out/boot-log.txt
+      grep -q 'starting the El Torito floppy image (1440 KiB) as drive 0x00' $out/boot-log.txt ||
+        { echo "boot log lacks the floppy image start"; exit 1; }
     '';
   };
 

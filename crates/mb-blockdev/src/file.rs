@@ -87,6 +87,36 @@ fn io(e: std::io::Error) -> Error {
     Error::Io(i64::from(e.raw_os_error().unwrap_or(-1)))
 }
 
+/// A power cut at the Nth write (`MB_FAULT_WRITES=N`): the first half of
+/// that write's blocks reach the device, then the process ends at once,
+/// with no further write, flush or clean-up (feature `fault-injection`).
+/// `MB_FAULT_WRITES=0` cuts nothing and reports each write on stderr.
+#[cfg(feature = "fault-injection")]
+fn power_cut(f: &File, buf: &[u8], pos: u64, block_size: u32) {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LEFT: OnceLock<Option<AtomicU64>> = OnceLock::new();
+    let left = LEFT.get_or_init(|| {
+        std::env::var("MB_FAULT_WRITES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .map(AtomicU64::new)
+    });
+    let Some(left) = left else { return };
+    let n = left.fetch_sub(1, Ordering::SeqCst);
+    if n == 0 {
+        // MB_FAULT_WRITES=0: no cut, every write counted on stderr.
+        left.store(0, Ordering::SeqCst);
+        eprintln!("MB_FAULT_WRITES: write");
+    } else if n == 1 {
+        let blocks = buf.len() / block_size as usize;
+        let torn = &buf[..blocks / 2 * block_size as usize];
+        let _ = write_at(f, torn, pos);
+        eprintln!("MB_FAULT_WRITES: power cut");
+        std::process::exit(99);
+    }
+}
+
 impl BlockDevice for FileDevice {
     fn block_size(&self) -> u32 {
         self.block_size
@@ -103,6 +133,13 @@ impl BlockDevice for FileDevice {
             return Err(Error::ReadOnly);
         }
         check_request(self, lba, buf.len())?;
+        #[cfg(feature = "fault-injection")]
+        power_cut(
+            &self.file,
+            buf,
+            lba * u64::from(self.block_size),
+            self.block_size,
+        );
         write_at(&self.file, buf, lba * u64::from(self.block_size)).map_err(io)
     }
     fn flush(&mut self) -> Result<()> {

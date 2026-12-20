@@ -70,6 +70,17 @@ pub fn is_ours(dev: &mut impl BlockDevice, start: u64) -> Result<bool> {
         && &bs[71..82] == b"MBEFI      ")
 }
 
+/// Whether the partition at `start` holds no FAT file system at all (no
+/// boot sector signature, or not FAT): what an interrupted [`write`]
+/// leaves. Rewriting it destroys nothing.
+pub fn is_unformatted(dev: &mut impl BlockDevice, start: u64) -> Result<bool> {
+    let mut bs = [0u8; 512];
+    dev.read_at(start, &mut bs)?;
+    let signed = bs[510] == 0x55 && bs[511] == 0xAA;
+    let fat = &bs[82..87] == b"FAT32" || &bs[54..59] == b"FAT12" || &bs[54..59] == b"FAT16";
+    Ok(!(signed && fat))
+}
+
 /// Lists the files of `\\EFI\\BOOT` (name, size).
 pub fn list_boot(dev: &mut impl BlockDevice, start: u64, len: u64) -> Result<Vec<(String, u64)>> {
     let bs = u64::from(dev.block_size());

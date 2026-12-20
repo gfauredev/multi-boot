@@ -378,3 +378,20 @@ fn bitmap_counts() {
         .count() as u32;
     assert_eq!(slow, free - 13);
 }
+
+#[test]
+fn contiguous_aligned() {
+    let mut fs = fresh(64, Some(512));
+    let mut root = fs.root();
+    for phase in [0u64, 512, 1536] {
+        fs.write_file(&mut root, &format!("pad{phase}"), b"x")
+            .unwrap();
+        let f = fs
+            .create_contiguous_aligned(&mut root, &format!("f{phase}"), 3 * 4096, phase, 4096)
+            .unwrap();
+        let runs = fs.runs(&f).unwrap();
+        assert_eq!(runs.len(), 1);
+        let at = fs.cluster_offset(runs[0].first).unwrap();
+        assert_eq!((phase + at) % 4096, 0, "phase {phase}");
+    }
+}

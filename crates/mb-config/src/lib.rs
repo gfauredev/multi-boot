@@ -172,6 +172,15 @@ impl Config {
 mod tests {
     use super::*;
 
+    /// The names shown in logs are the configuration's own spellings.
+    #[test]
+    fn handoff_names() {
+        for h in HandoffId::ALL {
+            let json = serde_json::to_string(&h).unwrap();
+            assert_eq!(json, alloc::format!("\"{}\"", h.name()));
+        }
+    }
+
     #[test]
     fn defaults_and_partial() {
         let c = Config::from_json(

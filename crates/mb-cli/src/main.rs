@@ -103,8 +103,8 @@ struct InstallArgs {
     /// Cluster size (e.g. 32K); default depends on the partition size.
     #[arg(long, value_parser = parse_size)]
     cluster_size: Option<u64>,
-    /// Volume label (max 11 characters).
-    #[arg(long, default_value = "MULTIBOOT")]
+    /// Volume label (max 11 characters; ASCII on FAT32).
+    #[arg(long, default_value = "MULTIBOOT", value_parser = parse_label)]
     label: String,
     /// Directory with BOOTX64.EFI / BOOTAA64.EFI / BOOTIA32.EFI, or a
     /// whole ESP tree (default: embedded).
@@ -190,8 +190,9 @@ struct PersistenceArgs {
     /// Path of the file (default: /persistence/<image name>.dat).
     #[arg(long)]
     file: Option<String>,
-    /// Delete the image's persistence file instead.
-    #[arg(long, conflicts_with_all = ["file"])]
+    /// Delete the image's persistence file instead (also one an
+    /// interrupted run left at the default path or at --file).
+    #[arg(long)]
     remove: bool,
 }
 
@@ -250,6 +251,18 @@ struct CheckArgs {
     target: PathBuf,
     #[arg(long)]
     fix: bool,
+}
+
+/// A volume label: at most 11 characters (UTF-16 units, exFAT's limit),
+/// none a control character. Checked before anything is written.
+fn parse_label(s: &str) -> Result<String, String> {
+    if s.encode_utf16().count() > 11 {
+        return Err(format!("{s:?} is longer than 11 characters"));
+    }
+    if s.chars().any(char::is_control) {
+        return Err(format!("{s:?} holds a control character"));
+    }
+    Ok(s.to_string())
 }
 
 fn parse_size(s: &str) -> Result<u64, String> {
@@ -511,7 +524,7 @@ fn open_for_write(target: &Path, ss: u32, expect: Expect) -> Result<device::Targ
             Expect::OurEsp => {
                 let d = drive::Drive::locate(&mut t.dev)?;
                 match d.esp {
-                    Some(esp) => esp::is_ours(&mut t.dev, esp.0)?,
+                    Some(esp) => our_esp(&mut t.dev, &d, esp.0)?,
                     None => false,
                 }
             }
@@ -578,6 +591,9 @@ fn cmd_install(a: InstallArgs, ss: u32) -> Result<()> {
         dry_run,
         non_destructive,
     } = a;
+    if matches!(fs, DataFsArg::Fat32) && !label.bytes().all(|c| c.is_ascii_graphic() || c == b' ') {
+        bail!("a FAT32 label is ASCII only: {label:?}");
+    }
     let helper = windows_helper_file(windows_helper.as_deref(), efi_dir.as_deref())?;
     let mut bios = if no_bios {
         None
@@ -708,6 +724,24 @@ fn cmd_install(a: InstallArgs, ss: u32) -> Result<()> {
     Ok(())
 }
 
+/// Whether the ESP at `start` may be rewritten whole: multiboot made it
+/// (MBEFI label), or, on a drive whose data partition has multiboot's boot
+/// log, an interrupted update left it without a file system, or it is the
+/// GPT partition multiboot named MBEFI (a repair by fsck may have dropped
+/// the label of an interrupted update).
+fn our_esp(dev: &mut impl BlockDevice, d: &drive::Drive, start: u64) -> Result<bool> {
+    if esp::is_ours(dev, start)? {
+        return Ok(true);
+    }
+    if d.esp_name != drive::ESP_NAME && !esp::is_unformatted(dev, start)? {
+        return Ok(false);
+    }
+    let Ok(mut fs) = d.open_data(dev) else {
+        return Ok(false);
+    };
+    Ok(fs.lookup(mb_journal::PATH).is_ok())
+}
+
 fn cmd_update(a: UpdateArgs, ss: u32) -> Result<()> {
     let UpdateArgs {
         target,
@@ -724,7 +758,7 @@ fn cmd_update(a: UpdateArgs, ss: u32) -> Result<()> {
     // The ESP is rewritten whole: never one multiboot did not make
     // (another system's, on a disk that also has an exFAT or FAT32
     // partition).
-    if !esp::is_ours(&mut t.dev, esp.0)? {
+    if !our_esp(&mut t.dev, &d, esp.0)? {
         bail!(
             "{} is not a multiboot drive: its EFI system partition (at byte {}) \
              was not made by multiboot (no MBEFI label); nothing was changed",
@@ -850,7 +884,7 @@ fn cmd_persistence(a: PersistenceArgs, ss: u32) -> Result<()> {
     } = a;
     let mut t = open_for_write(&target, ss, Expect::Multiboot)?;
     let lines = if remove {
-        persistence::remove(&mut t.dev, &image)?
+        persistence::remove(&mut t.dev, &image, file.as_deref())?
     } else {
         let mut rnd = drive::Entropy(None);
         let uuid = rnd.guid().0;

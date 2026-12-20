@@ -9,6 +9,10 @@ license.workspace = true
 name = "multiboot"
 path = "src/main.rs"
 
+[features]
+# Simulated power cuts, for nix/power-loss.sh only (see mb-blockdev).
+fault-injection = ["mb-blockdev/fault-injection"]
+
 [dependencies]
 mb-blockdev = { workspace = true, features = ["std"] }
 mb-gpt.workspace = true

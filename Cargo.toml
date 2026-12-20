@@ -17,6 +17,8 @@ members = [
     "crates/mb-winhelper",
     "tests/payload",
 ]
+# Its own workspace (nightly only, see fuzz/Cargo.toml).
+exclude = ["fuzz"]
 # UEFI and BIOS (bare-metal) crates are excluded from host builds/tests.
 default-members = [
     "crates/mb-blockdev",

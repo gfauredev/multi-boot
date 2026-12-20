@@ -20,18 +20,31 @@ opnsense-img         uefi
 freebsd              uefi
 rocky                uefi
 hirens-bootcd-pe     uefi
+proxmox-ve           uefi
+truenas              uefi
+alpine               uefi
+void                 uefi
+tails                uefi
+kali                 uefi
+pop-os               uefi
 win10                uefi
 win11                uefi
+winserver2025        uefi
 # Secure Boot with the current installers signed for it.
 fedora-workstation   secure-boot
 ubuntu-desktop       secure-boot
 debian-netinst       secure-boot
 win10                secure-boot
 win11                secure-boot
-# Legacy BIOS (SeaBIOS) with the installers' El Torito BIOS images.
+winserver2025        secure-boot
+# Legacy BIOS (SeaBIOS) with the installers' El Torito BIOS images (FreeDOS:
+# a diskette image, floppy emulation).
 fedora-workstation   bios
 ubuntu-desktop       bios
 debian-netinst       bios
 arch                 bios
+alpine               bios
+kali                 bios
+freedos              bios
 win10                bios
 win11                bios

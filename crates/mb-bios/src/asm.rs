@@ -360,7 +360,9 @@ rm_back64:
 // right offsets. Drive `hook_cd` is a no-emulation El Torito CD-ROM whose
 // 2048-byte sectors map to the ISO's 512-byte sectors on `hook_disk`
 // (`hook_mode` 0), or a hard disk whose sectors map to a disk image's
-// (`hook_mode` 1: the image replaces the stick's drive number); other
+// (`hook_mode` 1: the image replaces the stick's drive number, or is an El
+// Torito floppy image as drive 0 when `hook_floppy` is its diskette type:
+// read-only when `hook_ro`, `hook_heads` x `hook_spt` geometry); other
 // drives go to the previous handler. CD reads then get the overlay's
 // sectors (persistence): `hook_ovl_count` CD sector numbers (u32) at
 // `hook_ovl_seg`:0, their 2048-byte contents at `hook_ovl_data` + 128 * i.
@@ -371,6 +373,7 @@ global_asm!(
     .global hook_old13, hook_cd, hook_disk, hook_iso_lba, hook_iso_sectors, hook_base_sectors
     .global hook_swap_a, hook_swap_b
     .global hook_mode, hook_geom_cx, hook_cyls, hook_ndrives
+    .global hook_heads, hook_spt, hook_floppy, hook_ro
     .global hook_spec, hook_int13, hook_launch, hook_saved_vec, hook_vec_no
     .global hook_img_seg, hook_img_len, hook_load_seg, hook_jmp_off, hook_jmp_seg
     .global hook_ovl_count, hook_ovl_seg, hook_ovl_data
@@ -399,6 +402,14 @@ hook_geom_cx:
     .word 0
 hook_cyls:
     .long 0
+hook_heads:
+    .long 255
+hook_spt:
+    .long 63
+hook_floppy:
+    .byte 0
+hook_ro:
+    .byte 0
 d_op:
     .byte 0
     .byte 0
@@ -772,18 +783,42 @@ d_dispatch:
     je h_ok
     cmp ah, 0x47
     je h_ok
+    # Diskette change line, media type: never changes.
+    cmp ah, 0x16
+    je h_ok
+    cmp ah, 0x17
+    je h_ok
+    cmp ah, 0x18
+    je h_ok
     mov ah, 0x01
     jmp h_err
 
-# AH=08h: CX = cylinders/sectors as computed by boot.rs, 255 heads.
+# AH=08h: CX = cylinders/sectors as computed by boot.rs, DH the last head;
+# a diskette also gives its type (BL) and parameter table (ES:DI, INT 1Eh's).
 d_geom:
     mov cx, word ptr cs:[hook_geom_cx]
-    mov dh, 254
+    mov dh, byte ptr cs:[hook_heads]
+    dec dh
     mov dl, byte ptr cs:[hook_ndrives]
+    cmp byte ptr cs:[hook_floppy], 0
+    je h_ok
+    mov bl, byte ptr cs:[hook_floppy]
+    xor bh, bh
+    xor di, di
+    mov es, di
+    les di, dword ptr es:[0x78]
+    mov al, 0
     jmp h_ok
 
-# AH=15h: fixed disk, CX:DX sectors.
+# AH=15h: fixed disk, CX:DX sectors; a diskette without change line.
 d_type:
+    cmp byte ptr cs:[hook_floppy], 0
+    je 31f
+    mov ah, 0x01
+    clc
+    sti
+    .byte 0xca, 0x02, 0x00 # retf 2
+31:
     mov dx, word ptr cs:[hook_iso_sectors]
     mov cx, word ptr cs:[hook_iso_sectors + 2]
     mov ah, 0x03
@@ -797,8 +832,10 @@ d_params:
     mov word ptr [si + 2], 0
     mov eax, dword ptr cs:[hook_cyls]
     mov dword ptr [si + 4], eax
-    mov dword ptr [si + 8], 255
-    mov dword ptr [si + 12], 63
+    mov eax, dword ptr cs:[hook_heads]
+    mov dword ptr [si + 8], eax
+    mov eax, dword ptr cs:[hook_spt]
+    mov dword ptr [si + 12], eax
     mov eax, dword ptr cs:[hook_iso_sectors]
     mov dword ptr [si + 16], eax
     mov eax, dword ptr cs:[hook_iso_sectors + 4]
@@ -825,10 +862,10 @@ d_chs:
     and di, 0xc0
     shl di, 2
     or ax, di
-    imul eax, eax, 255
+    imul eax, dword ptr [hook_heads]
     movzx edi, dh
     add eax, edi
-    imul eax, eax, 63
+    imul eax, dword ptr [hook_spt]
     movzx edi, cl
     and di, 0x3f
     jz d_chs_bad
@@ -882,6 +919,14 @@ d_fail_ah:
 # Transfers d_count sectors at image sector d_lba to/from d_seg:d_off with
 # operation d_op (42h/43h), 64 sectors at a time; DS = CS. CF and AH: status.
 d_xfer:
+    cmp byte ptr [d_op], 0x43
+    jne 23f
+    cmp byte ptr [hook_ro], 0
+    je 23f
+    mov ah, 0x03
+    stc
+    ret
+23:
     mov ax, word ptr [d_off]
     mov cx, ax
     shr cx, 4

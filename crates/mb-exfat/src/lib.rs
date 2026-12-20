@@ -779,7 +779,15 @@ impl<D: BlockDevice> ExFat<D> {
 
     /// Allocates `n` contiguous clusters (first fit); returns the first cluster.
     fn alloc_contiguous(&mut self, n: u32) -> Result<u32> {
+        self.alloc_aligned(n, 0, 1)
+    }
+
+    /// [`ExFat::alloc_contiguous`], with the first cluster's volume offset
+    /// plus `phase` a multiple of `align` (a power of two).
+    fn alloc_aligned(&mut self, n: u32, phase: u64, align: u64) -> Result<u32> {
         self.load_bitmap()?;
+        let heap = u64::from(self.bs.cluster_heap_offset) << self.bs.sector_shift;
+        let cs = self.cluster_size();
         let count = self.bs.cluster_count;
         let bm = self.bitmap.as_ref().unwrap();
         let mut start = 0u32;
@@ -794,6 +802,10 @@ impl<D: BlockDevice> ExFat<D> {
             }
             if Self::is_free(bm, i) {
                 if len == 0 {
+                    if !(phase + heap + u64::from(i) * cs).is_multiple_of(align) {
+                        i += 1;
+                        continue;
+                    }
                     start = i;
                 }
                 len += 1;
@@ -953,6 +965,18 @@ impl<D: BlockDevice> ExFat<D> {
             return Err(Error::Invalid("entry set size changed"));
         }
         self.mark_dirty()?;
+        // One write when the set is contiguous (it is, unless it spans two
+        // clusters of a fragmented directory): a sector is written whole or
+        // not at all, so a set within one sector changes atomically.
+        let first = node.entry_offsets[0];
+        if node
+            .entry_offsets
+            .iter()
+            .enumerate()
+            .all(|(k, &off)| off == first + (k * ENTRY) as u64)
+        {
+            return self.dev.write_at(first, &set).map_err(Into::into);
+        }
         for (k, off) in node.entry_offsets.iter().enumerate() {
             self.dev.write_at(*off, &set[k * ENTRY..(k + 1) * ENTRY])?;
         }
@@ -965,6 +989,7 @@ impl<D: BlockDevice> ExFat<D> {
         name: &str,
         attributes: u16,
         size: u64,
+        (phase, align): (u64, u64),
     ) -> Result<Node> {
         Self::validate_name(name)?;
         if !dir.is_dir() {
@@ -982,7 +1007,11 @@ impl<D: BlockDevice> ExFat<D> {
         let cs = self.cluster_size();
         let is_dir = attributes & ATTR_DIRECTORY != 0;
         let n = u32::try_from(size.div_ceil(cs)).map_err(|_| Error::NoSpace)?;
-        let first = if n == 0 { 0 } else { self.alloc_contiguous(n)? };
+        let first = if n == 0 {
+            0
+        } else {
+            self.alloc_aligned(n, phase, align)?
+        };
         let res: Result<Node> = (|| {
             if is_dir {
                 self.dev
@@ -1021,7 +1050,7 @@ impl<D: BlockDevice> ExFat<D> {
     /// Creates an empty directory.
     pub fn mkdir(&mut self, parent: &mut Node, name: &str) -> Result<Node> {
         let cs = self.cluster_size();
-        self.create_node(parent, name, ATTR_DIRECTORY, cs)
+        self.create_node(parent, name, ATTR_DIRECTORY, cs, (0, 1))
     }
 
     /// Creates every missing directory of `path`; returns the last one.
@@ -1042,7 +1071,21 @@ impl<D: BlockDevice> ExFat<D> {
     /// clusters (`NoFatChain`). Its valid data length starts at 0; write the
     /// content with [`ExFat::write`] then call [`ExFat::set_valid_length`].
     pub fn create_contiguous(&mut self, dir: &mut Node, name: &str, size: u64) -> Result<Node> {
-        self.create_node(dir, name, ATTR_ARCHIVE, size)
+        self.create_node(dir, name, ATTR_ARCHIVE, size, (0, 1))
+    }
+
+    /// [`ExFat::create_contiguous`], with the file's first byte at a volume
+    /// offset that, plus `phase`, is a multiple of `align` (a power of two):
+    /// `phase` is the partition's disk offset for a disk-aligned file.
+    pub fn create_contiguous_aligned(
+        &mut self,
+        dir: &mut Node,
+        name: &str,
+        size: u64,
+        phase: u64,
+        align: u64,
+    ) -> Result<Node> {
+        self.create_node(dir, name, ATTR_ARCHIVE, size, (phase, align))
     }
 
     /// Writes into an allocated file (does not change its length).
@@ -1089,12 +1132,52 @@ impl<D: BlockDevice> ExFat<D> {
         // Entries first: interrupted, this leaks clusters (which checkers
         // reclaim) rather than leaving a file on clusters marked free.
         self.mark_dirty()?;
+        self.delete_entries(node)?;
+        self.free_runs(node, &runs)
+    }
+
+    /// Gives `target` the content of `src` (another file, written in full)
+    /// and deletes `src`'s entries; `target`'s old clusters are freed. The
+    /// switch is one write of `target`'s entry set (one sector unless the
+    /// set straddles two): interrupted at any point, `target` has its old
+    /// or its new content, with at worst `src` partly deleted or clusters
+    /// leaked (the volume marked dirty).
+    pub fn replace_contents(&mut self, target: &mut Node, src: &Node) -> Result<()> {
+        if target.is_dir() || src.is_dir() {
+            return Err(Error::IsADirectory);
+        }
+        if target.is_root() || src.is_root() || target.entry_offsets == src.entry_offsets {
+            return Err(Error::Invalid("replace_contents needs two files"));
+        }
+        let old = target.clone();
+        let old_runs = self.runs(&old)?;
+        target.first_cluster = src.first_cluster;
+        target.data_length = src.data_length;
+        target.valid_data_length = src.valid_data_length;
+        target.no_fat_chain = src.no_fat_chain;
+        target.timestamp = src.timestamp;
+        // `src`'s entries go first: cut after that, its clusters are lost
+        // (fsck reclaims them) but never shared by two files, which a later
+        // removal of a leftover `src` would free under `target`.
+        self.delete_entries(src)?;
+        self.rewrite_set(target)?;
+        self.free_runs(&old, &old_runs)
+    }
+
+    /// Marks the node's directory entries unused.
+    fn delete_entries(&mut self, node: &Node) -> Result<()> {
+        self.mark_dirty()?;
         for off in &node.entry_offsets {
             let mut t = [0u8; 1];
             self.dev.read_at(*off, &mut t)?;
             self.dev.write_at(*off, &[t[0] & !IN_USE])?;
         }
-        for r in &runs {
+        Ok(())
+    }
+
+    /// Frees the clusters `runs` of `node` (FAT chain and bitmap).
+    fn free_runs(&mut self, node: &Node, runs: &[Run]) -> Result<()> {
+        for r in runs {
             if !node.no_fat_chain {
                 for k in 0..r.count {
                     self.set_fat_entry(r.first + k, 0)?;

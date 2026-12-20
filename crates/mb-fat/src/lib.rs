@@ -498,7 +498,16 @@ impl<D: BlockDevice> Fat32<D> {
     }
 
     fn flush_fat(&mut self) -> Result<()> {
-        let bases: Vec<u64> = (0..self.bpb.fats).map(|c| self.fat_base(c)).collect();
+        self.flush_fat_copies(false)
+    }
+
+    /// Writes the cached FAT chunk to every FAT copy: the first one first,
+    /// or (`last_first`) the first one last.
+    fn flush_fat_copies(&mut self, last_first: bool) -> Result<()> {
+        let mut bases: Vec<u64> = (0..self.bpb.fats).map(|c| self.fat_base(c)).collect();
+        if last_first {
+            bases.reverse();
+        }
         if let Some((start, data, dirty)) = &mut self.fat_cache
             && *dirty
         {
@@ -866,12 +875,17 @@ impl<D: BlockDevice> Fat32<D> {
     }
 
     /// First run of `n` free clusters (first fit, from the start).
-    fn find_free_run(&mut self, n: u32) -> Result<u32> {
+    /// First run of `n` free clusters whose first byte, plus `phase`, is a
+    /// multiple of `align` (a power of two).
+    fn find_free_run(&mut self, n: u32, phase: u64, align: u64) -> Result<u32> {
         let mut start = 2;
         let mut len = 0;
         for c in 2..=self.last_cluster() {
             if self.fat_entry(c)? == 0 {
                 if len == 0 {
+                    if !(phase + self.cluster_offset(c)?).is_multiple_of(align) {
+                        continue;
+                    }
                     start = c;
                 }
                 len += 1;
@@ -886,9 +900,9 @@ impl<D: BlockDevice> Fat32<D> {
     }
 
     /// Allocates `n` contiguous clusters as one chain.
-    fn alloc_contiguous(&mut self, n: u32) -> Result<u32> {
+    fn alloc_contiguous(&mut self, n: u32, phase: u64, align: u64) -> Result<u32> {
         self.count_free()?;
-        let first = self.find_free_run(n)?;
+        let first = self.find_free_run(n, phase, align)?;
         for c in first..first + n {
             let next = if c + 1 == first + n { EOC } else { c + 1 };
             self.set_fat_entry(c, next)?;
@@ -1052,6 +1066,11 @@ impl<D: BlockDevice> Fat32<D> {
         }
         offsets.truncate(need);
         self.mark_dirty()?;
+        // The clusters the entry points to (and the directory's new ones)
+        // allocated on disk first: cut in between, they are lost (fsck
+        // reclaims them), never referenced while free, which fsck "repairs"
+        // into a directory starting at the root.
+        self.flush_fat()?;
         if let Some(eod_off) = write_eod {
             self.dev.write_at(eod_off, &[0u8; ENTRY])?;
         }
@@ -1118,6 +1137,20 @@ impl<D: BlockDevice> Fat32<D> {
     /// Creates a file of `size` bytes in one contiguous run of clusters
     /// (contents undefined until written).
     pub fn create_contiguous(&mut self, dir: &mut Node, name: &str, size: u64) -> Result<Node> {
+        self.create_contiguous_aligned(dir, name, size, 0, 1)
+    }
+
+    /// [`Fat::create_contiguous`], with the file's first byte at a volume
+    /// offset that, plus `phase`, is a multiple of `align` (a power of two):
+    /// `phase` is the partition's disk offset for a disk-aligned file.
+    pub fn create_contiguous_aligned(
+        &mut self,
+        dir: &mut Node,
+        name: &str,
+        size: u64,
+        phase: u64,
+        align: u64,
+    ) -> Result<Node> {
         if size > MAX_FILE_SIZE {
             return Err(Error::TooLarge);
         }
@@ -1131,7 +1164,11 @@ impl<D: BlockDevice> Fat32<D> {
             return Err(Error::Exists);
         }
         let n = size.div_ceil(self.cluster_size()) as u32;
-        let first = if n == 0 { 0 } else { self.alloc_contiguous(n)? };
+        let first = if n == 0 {
+            0
+        } else {
+            self.alloc_contiguous(n, phase, align)?
+        };
         match self.add_entry(dir, name, ATTR_ARCHIVE, first, size as u32) {
             Ok(node) => Ok(node),
             Err(e) => {
@@ -1190,13 +1227,56 @@ impl<D: BlockDevice> Fat32<D> {
             return Err(Error::Invalid("directory not empty"));
         }
         // Entries first, as in exFAT: interrupted, this leaks clusters.
-        self.mark_dirty()?;
-        for &off in &node.entry_offsets {
-            self.dev.write_at(off, &[0xE5])?;
-        }
+        self.delete_entries(node)?;
         if node.first_cluster != 0 {
             self.count_free()?;
             self.free_chain(node)?;
+        }
+        Ok(())
+    }
+
+    /// Gives `target` the content of `src` (another file, written in full)
+    /// and deletes `src`'s entries; `target`'s old clusters are freed. The
+    /// switch is one write of `target`'s short entry (first cluster and
+    /// size): interrupted at any point, `target` has its old or its new
+    /// content, with at worst `src` partly deleted or clusters leaked (the
+    /// volume marked dirty).
+    pub fn replace_contents(&mut self, target: &mut Node, src: &Node) -> Result<()> {
+        if target.is_dir() || src.is_dir() {
+            return Err(Error::IsADirectory);
+        }
+        if target.is_root() || src.is_root() || target.entry_offsets == src.entry_offsets {
+            return Err(Error::Invalid("replace_contents needs two files"));
+        }
+        let size = u32::try_from(src.data_length).map_err(|_| Error::TooLarge)?;
+        let old = target.clone();
+        let at = *target.entry_offsets.last().unwrap();
+        let mut e = [0u8; 32];
+        self.dev.read_at(at, &mut e)?;
+        e[20..22].copy_from_slice(&((src.first_cluster >> 16) as u16).to_le_bytes());
+        e[26..28].copy_from_slice(&(src.first_cluster as u16).to_le_bytes());
+        e[28..32].copy_from_slice(&size.to_le_bytes());
+        // `src`'s entries go first: cut after that, its clusters are lost
+        // (fsck reclaims them) but never shared by two files, which a later
+        // removal of a leftover `src` would free under `target`.
+        self.flush_fat()?;
+        self.delete_entries(src)?;
+        self.dev.write_at(at, &e)?;
+        target.first_cluster = src.first_cluster;
+        target.data_length = src.data_length;
+        target.timestamp = src.timestamp;
+        if old.first_cluster != 0 {
+            self.count_free()?;
+            self.free_chain(&old)?;
+        }
+        Ok(())
+    }
+
+    /// Marks the node's directory entries deleted.
+    fn delete_entries(&mut self, node: &Node) -> Result<()> {
+        self.mark_dirty()?;
+        for &off in &node.entry_offsets {
+            self.dev.write_at(off, &[0xE5])?;
         }
         Ok(())
     }
@@ -1299,10 +1379,13 @@ impl<D: BlockDevice> Fat32<D> {
         }
         self.dev.flush()?;
         if self.dirty_set {
-            // Consistent again; a volume dirty at mount stays dirty.
+            // Consistent again; a volume dirty at mount stays dirty. The
+            // first FAT, which fsck and Windows read the bit from, last: a
+            // power cut in between leaves the volume dirty, never "clean"
+            // with differing FAT copies.
             if self.clean_at_mount {
                 self.set_clean_bit(true)?;
-                self.flush_fat()?;
+                self.flush_fat_copies(true)?;
                 self.dev.flush()?;
             }
             self.dirty_set = false;

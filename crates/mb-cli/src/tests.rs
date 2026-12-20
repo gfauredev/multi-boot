@@ -4,15 +4,50 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use clap::Parser;
-use mb_blockdev::FileDevice;
+use mb_blockdev::{FileDevice, ReadAt};
 
-use super::{Cli, drive, parse_size, run};
+use super::{Cli, drive, parse_label, parse_size, run};
 
 /// `run` sets process-wide flags (`--any-drive`, reproducible mode): one
 /// command at a time.
 static CLI: Mutex<()> = Mutex::new(());
 
 const MIB: u64 = 1 << 20;
+
+#[test]
+fn labels() {
+    assert_eq!(parse_label("MULTIBOOT"), Ok("MULTIBOOT".into()));
+    assert_eq!(parse_label("Clé USB 1"), Ok("Clé USB 1".into()));
+    assert_eq!(parse_label(""), Ok(String::new()));
+    for bad in ["WAYTOOLONGLABEL", "tab\there", "ÉÉÉÉÉÉÉÉÉÉÉÉ"] {
+        assert!(parse_label(bad).is_err(), "{bad}");
+    }
+}
+
+/// A label the data file system refuses is refused before the drive is
+/// touched.
+#[test]
+fn labels_checked_first() {
+    let t = Scratch::new("labels");
+    let (efi, bios) = t.boot_files();
+    let img = t.sparse("d.img", 256 * MIB);
+    let base = [
+        "install",
+        s(&img),
+        "--yes",
+        "--efi-dir",
+        s(&efi),
+        "--bios-dir",
+        s(&bios),
+    ];
+    mb_err(
+        &[&base[..], &["--fs", "fat32", "--label", "Clé"]].concat(),
+        "ASCII",
+    );
+    assert!(mb(&[&base[..], &["--label", "WAYTOOLONGLABEL"]].concat()).is_err());
+    let data = std::fs::read(&img).unwrap();
+    assert!(data.iter().all(|&b| b == 0), "the image was written");
+}
 
 #[test]
 fn sizes() {
@@ -340,6 +375,27 @@ fn install_add_explain_persistence_check_logs() {
         &["persistence", s(&img), "/isos/disk.img", "--remove"],
         "has no persistence",
     );
+    // A file left by an interrupted run (not in the configuration) blocks
+    // a new one until --remove deletes it.
+    let leftover = t.write("leftover.dat", &[0u8; 4096]);
+    mb(&["put", s(&img), s(&leftover), "/persistence/live.dat"]).unwrap();
+    mb_err(
+        &["persistence", s(&img), "/isos/live.iso", "--size", "16M"],
+        "persistence --remove",
+    );
+    mb(&["persistence", s(&img), "/isos/live.iso", "--remove"]).unwrap();
+    assert!(read_file(&img, 512, "/persistence/live.dat").is_none());
+    mb(&["put", s(&img), s(&leftover), "/elsewhere.dat"]).unwrap();
+    mb(&[
+        "persistence",
+        s(&img),
+        "/isos/live.iso",
+        "--remove",
+        "--file",
+        "/elsewhere.dat",
+    ])
+    .unwrap();
+    assert!(read_file(&img, 512, "/elsewhere.dat").is_none());
 
     // What the virtual CD shows with persistence on.
     let overlaid = t.path("overlaid.iso");
@@ -461,6 +517,21 @@ fn mbr_fat32_and_4k_sectors() {
     mb_err(&["add", s(&img), s(&big)], "below 4 GiB");
     mb(&["update", s(&img), "--efi-dir", s(&efi)]).unwrap();
     assert!(log_text(&img, 512).contains("(host: update)"));
+    // An update cut off while formatting the ESP left no file system
+    // there: the next update rewrites it.
+    {
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&img)
+            .unwrap();
+        let len = f.metadata().unwrap().len();
+        let mut dev = FileDevice::new(f, 512, len, false);
+        let esp = drive::Drive::locate(&mut dev).unwrap().esp.unwrap();
+        dev.write_at(esp.0, &[0u8; 512]).unwrap();
+    }
+    mb(&["update", s(&img), "--efi-dir", s(&efi)]).unwrap();
+    mb(&["check", s(&img)]).unwrap();
 
     // 4 KiB sectors: no BIOS boot.
     let img4k = t.sparse("4k.img", 1024 * MIB);

@@ -60,8 +60,12 @@ pub fn create(
         size >> 20,
         family.name()
     );
+    // Started on a 4 KiB disk boundary: the boot menus refuse others (see
+    // `persist::prepare`). Without such a run, any run, which the check below
+    // explains if it is not aligned.
     let mut node = fs
-        .create_contiguous(&mut dirnode, name, size)
+        .create_contiguous_aligned(&mut dirnode, name, size, d.data.0, persist::FILE_ALIGN)
+        .or_else(|_| fs.create_contiguous(&mut dirnode, name, size))
         .with_context(|| format!("creating {path} (not enough contiguous free space?)"))?;
     let init = (|| -> Result<()> {
         fs.set_valid_length(&mut node, size)?;
@@ -69,9 +73,8 @@ pub fn create(
         if ext.len() != 1 {
             bail!("{path} is not contiguous");
         }
-        // The boot menus refuse a file whose disk offset is not 4 KiB aligned
-        // (see `persist::prepare`): say so now rather than at boot. Small
-        // clusters, or a FAT32 volume formatted elsewhere, can give one.
+        // No aligned start exists when the cluster heap itself is not aligned
+        // (a FAT32 volume formatted elsewhere): say so now rather than at boot.
         if !(d.data.0 + ext[0].disk_offset).is_multiple_of(persist::FILE_ALIGN) {
             bail!(
                 "{path} would start at disk byte {}, not a multiple of {}, which the boot \
@@ -202,21 +205,28 @@ pub fn explain<D: BlockDevice>(
     }
 }
 
-/// Removes the image's persistence file and its config entry.
-pub fn remove(dev: &mut impl BlockDevice, image: &str) -> Result<Vec<String>> {
+/// Removes the image's persistence file and its config entry; without an
+/// entry, a file left at its path (`file`, else the default one) by an
+/// interrupted `create`.
+pub fn remove(dev: &mut impl BlockDevice, image: &str, file: Option<&str>) -> Result<Vec<String>> {
     let d = Drive::locate(dev)?;
     let mut fs = d.open_data(dev)?;
     let mut cfg = drive::load_config_strict(&mut fs)?;
-    let Some(entry) = cfg.images.iter_mut().find(|i| {
+    let entry = cfg.images.iter_mut().find(|i| {
         fs.names_equal(
             i.path.trim_start_matches('/'),
             image.trim_start_matches('/'),
         )
-    }) else {
-        bail!("{image} has no persistence");
-    };
-    let Some(path) = entry.persistence.take() else {
-        bail!("{image} has no persistence");
+    });
+    let Some(path) = entry.and_then(|e| e.persistence.take()) else {
+        let path = file.map_or_else(|| default_path(image), String::from);
+        let Ok(n) = fs.lookup(&path) else {
+            bail!("{image} has no persistence");
+        };
+        fs.remove(&n)?;
+        fs.sync()?;
+        println!("removed {path} (not in the configuration: left by an interrupted run)");
+        return Ok(vec![format!("leftover persistence file {path} removed")]);
     };
     if let Ok(n) = fs.lookup(&path) {
         fs.remove(&n)?;

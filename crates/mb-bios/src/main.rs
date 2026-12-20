@@ -181,13 +181,21 @@ fn run(drive: u8) -> Result<(), String> {
         img.label = facts.label();
         match &facts.content {
             Ok(mb_image::Content::Iso(iso)) => {
-                img.entry = iso
-                    .boot_entries
-                    .iter()
-                    .find(|e| e.is_bios_no_emulation())
-                    .cloned();
+                // A no-emulation image, else a floppy one (FreeDOS's
+                // legacy CD, older tools).
+                let bios = |floppy: bool| {
+                    iso.boot_entries.iter().find(|e| {
+                        if floppy {
+                            e.bios_floppy().is_some()
+                        } else {
+                            e.is_bios_no_emulation()
+                        }
+                    })
+                };
+                img.entry = bios(false).or_else(|| bios(true)).cloned();
                 if img.entry.is_none() {
-                    img.why_not = Some("no El Torito BIOS (no-emulation) boot image".into());
+                    img.why_not =
+                        Some("no El Torito BIOS boot image (no-emulation or diskette)".into());
                 }
             }
             Ok(mb_image::Content::Disk(d)) => {

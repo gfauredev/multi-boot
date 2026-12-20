@@ -184,6 +184,9 @@ impl From<mb_fat::Node> for Node {
     }
 }
 
+/// Suffix of the temporary file [`DataFs::replace_file`] writes first.
+pub const TMP_SUFFIX: &str = ".mbtmp";
+
 /// A mounted data partition.
 #[derive(Debug)]
 pub enum DataFs<D> {
@@ -402,8 +405,11 @@ impl<D: BlockDevice> DataFs<D> {
     }
 
     /// Writes `data` as `dir/name`, replacing the file there if any. The
-    /// space is checked before the old file is removed, so a replacement
-    /// that cannot fit leaves the old file in place.
+    /// space is checked before the old file is touched, so a replacement
+    /// that cannot fit leaves the old file in place. When both fit at once,
+    /// the new content is written as a temporary file `name.mbtmp` first,
+    /// then switched in with one entry write: a power cut leaves the old
+    /// or the new content, never none.
     pub fn replace_file(&mut self, dir: &mut Node, name: &str, data: &[u8]) -> Result<Node> {
         let old = match self.find(dir, name) {
             Ok(n) if n.is_dir() => return Err(Error::IsADirectory),
@@ -411,11 +417,41 @@ impl<D: BlockDevice> DataFs<D> {
             Err(Error::NotFound) => None,
             Err(e) => return Err(e),
         };
-        self.ensure_room(old.as_ref(), data.len() as u64)?;
-        if let Some(old) = old {
-            self.remove(&old)?;
+        let Some(mut old) = old else {
+            return self.write_file(dir, name, data);
+        };
+        let tmp = alloc::format!("{name}{TMP_SUFFIX}");
+        // A temporary file left by an interrupted replacement.
+        match self.find(dir, &tmp) {
+            Ok(n) if !n.is_dir() => self.remove(&n)?,
+            Ok(_) => return Err(Error::Exists),
+            Err(Error::NotFound) => {}
+            Err(e) => return Err(e),
         }
-        self.write_file(dir, name, data)
+        if self.ensure_room(None, data.len() as u64).is_err() {
+            // Not room for both: the old file goes first.
+            self.ensure_room(Some(&old), data.len() as u64)?;
+            self.remove(&old)?;
+            return self.write_file(dir, name, data);
+        }
+        let new = self.write_file(dir, &tmp, data)?;
+        // The new content on the device before the entry points to it.
+        self.flush()?;
+        match (&mut old.inner, &new.inner) {
+            (Inner::ExFat(o), Inner::ExFat(n)) => match self {
+                DataFs::ExFat(fs) => fs.replace_contents(o, n)?,
+                DataFs::Fat32(_) => return Err(Error::Invalid("node of another file system")),
+            },
+            (Inner::Fat(o), Inner::Fat(n)) => match self {
+                DataFs::Fat32(fs) => fs.replace_contents(o, n)?,
+                DataFs::ExFat(_) => return Err(Error::Invalid("node of another file system")),
+            },
+            _ => return Err(Error::Invalid("node of another file system")),
+        }
+        Ok(match old.inner {
+            Inner::ExFat(n) => n.into(),
+            Inner::Fat(n) => n.into(),
+        })
     }
 
     pub fn mkdir(&mut self, parent: &mut Node, name: &str) -> Result<Node> {
@@ -440,19 +476,32 @@ impl<D: BlockDevice> DataFs<D> {
     }
     /// Creates a file of `size` bytes in one contiguous run of clusters.
     pub fn create_contiguous(&mut self, dir: &mut Node, name: &str, size: u64) -> Result<Node> {
+        self.create_contiguous_aligned(dir, name, size, 0, 1)
+    }
+    /// [`DataFs::create_contiguous`], with the file's first byte at a volume
+    /// offset that, plus `phase` (the partition's disk offset), is a multiple
+    /// of `align` (a power of two).
+    pub fn create_contiguous_aligned(
+        &mut self,
+        dir: &mut Node,
+        name: &str,
+        size: u64,
+        phase: u64,
+        align: u64,
+    ) -> Result<Node> {
         if size > self.kind().max_file_size() {
             return Err(Error::TooLarge);
         }
         let n: Node = match self {
             DataFs::ExFat(fs) => {
                 let mut d = node!(ExFat, dir).clone();
-                let n = fs.create_contiguous(&mut d, name, size)?;
+                let n = fs.create_contiguous_aligned(&mut d, name, size, phase, align)?;
                 *dir = d.into();
                 n.into()
             }
             DataFs::Fat32(fs) => {
                 let mut d = node!(Fat, dir).clone();
-                let n = fs.create_contiguous(&mut d, name, size)?;
+                let n = fs.create_contiguous_aligned(&mut d, name, size, phase, align)?;
                 *dir = d.into();
                 n.into()
             }
@@ -490,6 +539,11 @@ impl<D: BlockDevice> DataFs<D> {
     }
     pub fn sync(&mut self) -> Result<()> {
         both!(self, fs => fs.sync()?);
+        Ok(())
+    }
+    /// Flushes the device (what was written reaches it before what follows).
+    pub fn flush(&mut self) -> Result<()> {
+        both!(self, fs => fs.device().flush().map_err(mb_exfat::Error::from)?);
         Ok(())
     }
 }
@@ -568,6 +622,43 @@ mod tests {
             let n = fs.lookup("/old").unwrap();
             assert_eq!(fs.read_to_vec(&n).unwrap(), data);
             assert_eq!(fs.largest_free_run().unwrap(), 0);
+            fs.sync().unwrap();
+        }
+    }
+
+    /// With room for both, the new content goes to a temporary file then
+    /// replaces the old one's: same entry, no temporary file left, the old
+    /// clusters free again; a temporary file left by a cut is replaced.
+    #[test]
+    fn replace_switches_contents() {
+        for mut fs in both() {
+            let mut root = fs.root();
+            fs.write_file(&mut root, "keep", b"kept").unwrap();
+            fs.write_file(&mut root, "cfg.json", &[1; 3000]).unwrap();
+            let free = fs.free_clusters().unwrap();
+            fs.write_file(&mut root, "cfg.json.mbtmp", b"stale")
+                .unwrap();
+            let n = fs
+                .replace_file(&mut root, "cfg.json", b"{\"timeout\":3}")
+                .unwrap();
+            assert_eq!(n.data_length, 13);
+            let names: alloc::vec::Vec<String> = fs
+                .read_dir(&root)
+                .unwrap()
+                .into_iter()
+                .map(|n| n.name)
+                .collect();
+            assert_eq!(names, ["keep", "cfg.json"], "{}", fs.kind());
+            let n = fs.lookup("/cfg.json").unwrap();
+            assert_eq!(fs.read_to_vec(&n).unwrap(), b"{\"timeout\":3}");
+            let k = fs.lookup("/keep").unwrap();
+            assert_eq!(fs.read_to_vec(&k).unwrap(), b"kept");
+            fs.sync().unwrap();
+            // 3000 bytes then 13: as many clusters or fewer in use.
+            assert!(fs.free_clusters().unwrap() >= free, "{}", fs.kind());
+            fs.replace_file(&mut root, "cfg.json", &[5; 5000]).unwrap();
+            let n = fs.lookup("/cfg.json").unwrap();
+            assert_eq!(fs.read_to_vec(&n).unwrap(), [5u8; 5000]);
             fs.sync().unwrap();
         }
     }

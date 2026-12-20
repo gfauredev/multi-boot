@@ -1,0 +1,98 @@
+# Fuzz targets for the parsers of untrusted input (cargo-fuzz, libFuzzer):
+# everything multiboot reads from a drive or an image. See TESTING.md.
+#   cargo +nightly fuzz run iso -- -max_total_time=60
+[package]
+name = "mb-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Not part of the main workspace (nightly only).
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+mb-blockdev = { path = "../crates/mb-blockdev" }
+mb-gpt = { path = "../crates/mb-gpt" }
+mb-exfat = { path = "../crates/mb-exfat" }
+mb-fat = { path = "../crates/mb-fat" }
+mb-fs = { path = "../crates/mb-fs" }
+mb-iso = { path = "../crates/mb-iso" }
+mb-config = { path = "../crates/mb-config" }
+mb-image = { path = "../crates/mb-image" }
+mb-journal = { path = "../crates/mb-journal" }
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "iso"
+path = "fuzz_targets/iso.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fs"
+path = "fuzz_targets/fs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "exfat"
+path = "fuzz_targets/exfat.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fat"
+path = "fuzz_targets/fat.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gpt"
+path = "fuzz_targets/gpt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config"
+path = "fuzz_targets/config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "journal"
+path = "fuzz_targets/journal.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "answer"
+path = "fuzz_targets/answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "efi"
+path = "fuzz_targets/efi.rs"
+test = false
+doc = false
+bench = false
+
+[[example]]
+name = "seeds"
+path = "examples/seeds.rs"

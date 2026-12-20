@@ -118,6 +118,19 @@ let
     }
   );
 
+  # The CLI with simulated power cuts (MB_FAULT_WRITES, see mb-blockdev),
+  # for the power-loss check only.
+  cliFaulty = craneLib.buildPackage (
+    common
+    // {
+      pname = "multiboot-fault-injection";
+      cargoArtifacts = hostDeps;
+      cargoExtraArgs = "-p mb-cli --features fault-injection";
+      MB_EFI_DIR = efiAll;
+      doCheck = false;
+    }
+  );
+
   # Statically linked CLI (musl): runs on any Linux and in the Flatpak.
   cliStatic = craneLib.buildPackage (
     common
@@ -154,12 +167,23 @@ let
   );
 
   payload = mkEfi "mb-test-payload" "x86_64" "BOOTX64.EFI";
+  payloadAll = pkgs.symlinkJoin {
+    name = "mb-test-payload-all";
+    paths = lib.mapAttrsToList (mkEfi "mb-test-payload") uefiTargets;
+  };
 
   ovmf = pkgs.OVMF.fd;
 
   sb = import ./secureboot.nix { inherit pkgs efiAll; };
 
-  testIsos = import ./test-isos.nix { inherit pkgs nixpkgs payload; };
+  testIsos = import ./test-isos.nix {
+    inherit
+      pkgs
+      nixpkgs
+      payload
+      payloadAll
+      ;
+  };
   mkVmTests =
     tcg:
     import ./vm-tests.nix {
@@ -252,6 +276,7 @@ in
           nativeBuildInputs = [
             pkgs.shellcheck
             pkgs.actionlint
+            pkgs.powershell
           ];
           src = lib.fileset.toSource {
             root = ../.;
@@ -259,12 +284,18 @@ in
               ../ci
               ../.github
               ./oracles.sh
+              ./power-loss.sh
             ];
           };
         }
         ''
           cd $src
-          find ci -name '*.sh' -print0 | xargs -0 shellcheck nix/oracles.sh
+          find ci -name '*.sh' -print0 | xargs -0 shellcheck nix/oracles.sh nix/power-loss.sh
+          # PowerShell (the Windows end-to-end tests): parse errors.
+          for f in $(find ci -name '*.ps1'); do
+            HOME=$TMPDIR DOTNET_CLI_TELEMETRY_OPTOUT=1 pwsh -NoProfile -NonInteractive -Command \
+              "\$e = \$null; [void][Management.Automation.Language.Parser]::ParseFile('$f', [ref]\$null, [ref]\$e); if (\$e) { \$e | Out-String; exit 1 }"
+          done
           actionlint .github/workflows/*.yml
           # Third-party actions: a full commit SHA, then its version tag
           # (Dependabot updates both).
@@ -347,6 +378,18 @@ in
         pkgs.e2fsprogs
       ];
     } (builtins.readFile ./oracles.sh);
+    # Power cuts at every write of the commands that change a drive
+    # (nix/power-loss.sh), with a CLI that simulates them.
+    power-loss = pkgs.runCommand "multiboot-power-loss" {
+      nativeBuildInputs = [
+        cliFaulty
+        pkgs.exfatprogs
+        pkgs.gptfdisk
+        pkgs.dosfstools
+        pkgs.util-linux
+      ];
+      testIso = testIsos.payload;
+    } (builtins.readFile ./power-loss.sh);
     inherit (efi) x86_64 aarch64 i686;
     inherit bios;
   }

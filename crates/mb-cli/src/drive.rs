@@ -320,6 +320,8 @@ pub fn read_log<D: BlockDevice>(fs: &mut DataFs<D>) -> Result<Option<Vec<u8>>> {
 pub struct Drive {
     pub data: (u64, u64),
     pub esp: Option<(u64, u64)>,
+    /// The ESP's GPT partition name (empty on MBR).
+    pub esp_name: String,
     /// "GPT" or "MBR".
     pub table: &'static str,
 }
@@ -365,12 +367,14 @@ impl Drive {
             }
         }
         let data = data.context("no exFAT or FAT32 data partition found")?;
-        let esp = table
-            .esp()
+        let esp_part = table.esp();
+        let esp = esp_part
+            .as_ref()
             .and_then(|p| Some((p.first_lba.checked_mul(bs)?, p.blocks.checked_mul(bs)?)));
         Ok(Drive {
             data,
             esp,
+            esp_name: esp_part.map(|p| p.name).unwrap_or_default(),
             table: table.kind_name(),
         })
     }

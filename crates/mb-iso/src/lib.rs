@@ -83,6 +83,20 @@ impl BootEntry {
     pub fn is_bios_no_emulation(&self) -> bool {
         self.platform == platform::X86 && self.bootable && self.media_type == 0 && !self.fat
     }
+    /// A BIOS (x86) floppy emulation entry: its (heads, sectors per track,
+    /// 512-byte sectors) for a 1.2, 1.44 or 2.88 MB diskette (media types
+    /// 1, 2 and 3), the image starting at `load_rba`.
+    pub fn bios_floppy(&self) -> Option<(u32, u32, u32)> {
+        if self.platform != platform::X86 || !self.bootable {
+            return None;
+        }
+        match self.media_type {
+            1 => Some((2, 15, 2400)),
+            2 => Some((2, 18, 2880)),
+            3 => Some((2, 36, 5760)),
+            _ => None,
+        }
+    }
     pub fn byte_offset(&self) -> u64 {
         u64::from(self.load_rba) * SECTOR
     }

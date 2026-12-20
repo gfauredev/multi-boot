@@ -34,6 +34,10 @@ unsafe extern "C" {
     static hook_geom_cx: u8;
     static hook_cyls: u8;
     static hook_ndrives: u8;
+    static hook_heads: u8;
+    static hook_spt: u8;
+    static hook_floppy: u8;
+    static hook_ro: u8;
     static hook_iso_lba: u8;
     static hook_iso_sectors: u8;
     static hook_base_sectors: u8;
@@ -131,6 +135,9 @@ pub fn boot(
         t.entry.sector_count,
         t.entry.load_segment
     );
+    if t.entry.media_type != 0 {
+        return boot_floppy(disk, t);
+    }
     // 1. The boot image, staged in low memory.
     let count = u64::from(t.entry.sector_count.max(1));
     let len = count * 512;
@@ -270,6 +277,9 @@ pub fn boot(
         disk,
         &Hook {
             disk_mode: false,
+            geometry: (255, 63),
+            floppy: 0,
+            read_only: false,
             drive: CD_DRIVE,
             first_sector: t.disk_offset / 512,
             sectors: overlay.map_or(t.size, |o| o.len.max(t.size)).div_ceil(2048),
@@ -279,6 +289,54 @@ pub fn boot(
             image_len: len as u16,
             load_seg,
             overlay,
+        },
+    )
+}
+
+/// An El Torito floppy emulation image: BIOS drive 0x00, read-only, its
+/// boot sector started at 0000:7C00 (CD-ROM drivers then find no CD: the
+/// ISO is on the stick, not on a drive they can talk to).
+fn boot_floppy(disk: &mut BiosDisk, t: &Target<'_>) -> Result<(), String> {
+    let (heads, spt, sectors) = t
+        .entry
+        .bios_floppy()
+        .ok_or_else(|| format!("unsupported El Torito media type {}", t.entry.media_type))?;
+    let at = t.entry.byte_offset();
+    if at
+        .checked_add(u64::from(sectors) * 512)
+        .is_none_or(|end| end > t.size)
+    {
+        return Err("El Torito floppy image extends past end of ISO".into());
+    }
+    let mut boot = [0u8; 512];
+    disk.read_at(t.disk_offset + at, &mut boot)
+        .map_err(|e| format!("reading the floppy image: {e}"))?;
+    crate::BOOT_STARTED.store(true, core::sync::atomic::Ordering::Relaxed);
+    bios::copy_to_low(STAGING, &boot);
+    log::info!(
+        "starting the El Torito floppy image ({} KiB) as drive 0x00",
+        sectors / 2
+    );
+    launch(
+        disk,
+        &Hook {
+            disk_mode: true,
+            geometry: (heads, spt),
+            floppy: match t.entry.media_type {
+                1 => 2,
+                2 => 4,
+                _ => 6,
+            },
+            read_only: true,
+            drive: 0x00,
+            first_sector: (t.disk_offset + at) / 512,
+            sectors: u64::from(sectors),
+            base_sectors: u64::from(sectors),
+            spec: [0; 0x13],
+            swap: false,
+            image_len: 512,
+            load_seg: 0x07c0,
+            overlay: None,
         },
     )
 }
@@ -330,6 +388,9 @@ pub fn boot_disk(
         disk,
         &Hook {
             disk_mode: true,
+            geometry: (255, 63),
+            floppy: 0,
+            read_only: false,
             drive: disk.drive,
             first_sector: disk_offset / 512,
             sectors: size / 512,
@@ -344,8 +405,15 @@ pub fn boot_disk(
 }
 
 struct Hook<'a> {
-    /// Hard disk emulation (else a CD-ROM).
+    /// Hard disk (or diskette) emulation, else a CD-ROM.
     disk_mode: bool,
+    /// Disk mode: heads and sectors per track.
+    geometry: (u32, u32),
+    /// Disk mode: an El Torito diskette's type (INT 13h AH=08h BL), 0 for
+    /// a hard disk.
+    floppy: u8,
+    /// Disk mode: writes fail (write-protected).
+    read_only: bool,
     /// The emulated drive's number.
     drive: u8,
     /// The image on the stick, in 512-byte sectors.
@@ -403,15 +471,29 @@ fn launch(disk: &mut BiosDisk, h: &Hook<'_>) -> Result<(), String> {
     bios::poke::<u64>(at(sym!(hook_iso_lba)), h.first_sector);
     bios::poke::<u64>(at(sym!(hook_iso_sectors)), h.sectors);
     bios::poke::<u64>(at(sym!(hook_base_sectors)), h.base_sectors);
-    // Hard disk geometry: 255 heads, 63 sectors per track.
-    let cyls = (h.sectors / (255 * 63)).max(1);
+    let (heads, spt) = h.geometry;
+    let cyls = (h.sectors / u64::from(heads * spt)).max(1);
     let max_cyl = (cyls.min(1024) - 1) as u16;
     bios::poke::<u32>(at(sym!(hook_cyls)), cyls.min(u64::from(u32::MAX)) as u32);
     bios::poke::<u16>(
         at(sym!(hook_geom_cx)),
-        ((max_cyl & 0xff) << 8) | ((max_cyl >> 2) & 0xc0) | 63,
+        ((max_cyl & 0xff) << 8) | ((max_cyl >> 2) & 0xc0) | (spt as u16 & 0x3f),
     );
-    bios::poke::<u8>(at(sym!(hook_ndrives)), bios::peek::<u8>(0x475));
+    bios::poke::<u32>(at(sym!(hook_heads)), heads);
+    bios::poke::<u32>(at(sym!(hook_spt)), spt);
+    bios::poke::<u8>(at(sym!(hook_floppy)), h.floppy);
+    bios::poke::<u8>(at(sym!(hook_ro)), u8::from(h.read_only));
+    // The diskette count from the equipment word (the emulated diskette
+    // makes one at least), else the hard disk count.
+    let equipment = bios::peek_u16(0x410);
+    let ndrives = if h.floppy == 0 {
+        bios::peek::<u8>(0x475)
+    } else if equipment & 1 != 0 {
+        ((equipment >> 6) & 3) as u8 + 1
+    } else {
+        1
+    };
+    bios::poke::<u8>(at(sym!(hook_ndrives)), ndrives);
     if let Some(o) = h.overlay {
         let ovl = base + size.next_multiple_of(16);
         for (i, (&s, data)) in o.sectors.iter().enumerate() {
@@ -438,9 +520,17 @@ fn launch(disk: &mut BiosDisk, h: &Hook<'_>) -> Result<(), String> {
     bios::poke::<u16>(at(sym!(hook_vec_no)), u16::from(LAUNCH_VECTOR));
     let far = |off: usize| (u32::from(seg) << 16) | off as u32;
     bios::poke::<u32>(vec_addr, far(sym!(hook_launch)));
+    if h.floppy != 0 {
+        // A diskette drive installed (equipment word bit 0).
+        bios::poke_u16(0x410, equipment | 1);
+    }
     log::debug!(
         "{} {:#04x} emulation at {seg:04x}:0000 ({size} bytes, {kb} -> {new_kb} KiB), image at LBA {}",
-        if h.disk_mode { "hard disk" } else { "CD-ROM" },
+        match (h.disk_mode, h.floppy) {
+            (false, _) => "CD-ROM",
+            (true, 0) => "hard disk",
+            (true, _) => "diskette",
+        },
         h.drive,
         h.first_sector
     );
@@ -457,5 +547,6 @@ fn launch(disk: &mut BiosDisk, h: &Hook<'_>) -> Result<(), String> {
     bios::poke::<u32>(0x13 * 4, old_int13);
     bios::poke::<u32>(vec_addr, old_launch_vec);
     bios::poke_u16(0x413, kb);
+    bios::poke_u16(0x410, equipment);
     Err(String::from("the boot image returned"))
 }

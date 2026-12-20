@@ -3,10 +3,13 @@
   pkgs,
   nixpkgs,
   payload,
+  # The payload for every UEFI architecture (BOOTX64, BOOTAA64, BOOTIA32).
+  payloadAll,
 }:
 let
   inherit (pkgs) lib;
-  # Tiny CD with an El Torito EFI image holding the test payload.
+  # Tiny CD with an El Torito EFI image holding the test payload (every
+  # \EFI\BOOT\BOOT*.EFI of the PAYLOAD directory).
   mkPayloadIso =
     payload:
     pkgs.runCommand "mb-payload.iso"
@@ -19,7 +22,7 @@ let
       }
       ''
         mkdir -p root/EFI/BOOT
-        cp ${payload}/BOOTX64.EFI root/EFI/BOOT/
+        cp ${payload}/*.EFI root/EFI/BOOT/
         echo multiboot-test > root/marker.txt
         # A live system's layout and boot configuration, for persistence.
         mkdir root/casper
@@ -27,7 +30,7 @@ let
         truncate -s 4M root/efiboot.img
         mkfs.vfat -n EFIBOOT root/efiboot.img
         mmd -i root/efiboot.img ::/EFI ::/EFI/BOOT
-        mcopy -i root/efiboot.img ${payload}/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
+        mcopy -i root/efiboot.img ${payload}/*.EFI ::/EFI/BOOT/
         xorriso -as mkisofs -V MB_PAYLOAD -J -R \
           -e efiboot.img -no-emul-boot -o $out root
       '';
@@ -103,12 +106,34 @@ in
   # The test payload as a plain UEFI application file (.efi).
   efiPayload = "${payload}/BOOTX64.EFI";
   payload = mkPayloadIso payload;
+  # For the other architectures' boot tests (aarch64, ia32).
+  payloadAll = mkPayloadIso payloadAll;
   windowsPayload = mkPayloadIso windowsLikePayload;
   biosWindowsPayload = mkBiosPayloadIso true;
 
   # Tiny CD with an El Torito BIOS (no emulation) boot image that checks
   # the CD-ROM drive it was started from (tests/bios-payload).
   biosPayload = mkBiosPayloadIso false;
+
+  # Tiny CD with a 1.44 MB El Torito diskette image (floppy emulation) whose
+  # boot sector checks the emulated drive 0x00 (tests/bios-floppy-payload);
+  # each sector of the image starts with its LBA.
+  biosFloppy =
+    pkgs.runCommand "mb-bios-floppy.iso"
+      {
+        nativeBuildInputs = with pkgs; [
+          nasm
+          python3
+          xorriso
+        ];
+      }
+      ''
+        mkdir root
+        nasm -f bin -o boot.bin ${../tests/bios-floppy-payload/boot.asm}
+        python3 -c 'import sys; sys.stdout.buffer.write(b"".join(i.to_bytes(4, "little") + bytes(508) for i in range(2880)))' > root/floppy.img
+        dd if=boot.bin of=root/floppy.img conv=notrunc status=none
+        xorriso -as mkisofs -V MB_FLOPPY -b floppy.img -o $out root
+      '';
 
   # A real distribution ISO (NixOS, El Torito + isohybrid). After boot a
   # service reports which device holds the ISO, then powers off.

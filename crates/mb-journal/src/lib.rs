@@ -236,6 +236,11 @@ mod tests {
     }
 
     #[test]
+    fn default_size() {
+        assert_eq!(DEFAULT_SIZE, 4 * 1024 * 1024);
+    }
+
+    #[test]
     fn header_roundtrip() {
         let h = Header {
             next: 1234,

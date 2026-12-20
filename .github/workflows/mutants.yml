@@ -1,0 +1,102 @@
+# Mutation testing (cargo-mutants) of the pure library crates: small bugs
+# (an operator, a constant, a function body replaced) are put in the code
+# one at a time; each should make a unit test fail. On pull requests, only
+# the changed lines, and a mutant no test catches fails the check; every
+# week, all of them (in shards), as a report (job summary, mutants.out).
+on:
+  pull_request:
+    paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', '.cargo/mutants.toml', '.github/workflows/mutants.yml']
+  schedule:
+    - cron: '41 4 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_MUTANTS_VERSION: 27.1.0
+  # The crates tested (no firmware, OS or CLI code).
+  PACKAGES: mb-blockdev mb-gpt mb-exfat mb-fat mb-fs mb-iso mb-config mb-image mb-journal mb-ext2
+
+jobs:
+  diff:
+    name: mutants in the change
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Tools
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo install cargo-mutants --locked --version "$CARGO_MUTANTS_VERSION"
+      - name: Mutants of the changed lines
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git diff "$BASE"...HEAD > change.diff
+          read -ra pkgs <<< "$PACKAGES"
+          args=()
+          for p in "${pkgs[@]}"; do args+=(-p "$p"); done
+          ci/run.sh mutants cargo mutants --in-diff change.diff "${args[@]}" --no-shuffle
+      - name: Missed mutants
+        if: always()
+        run: |
+          {
+            echo "### Mutants no test caught"
+            echo '```'
+            cat mutants.out/missed.txt 2>/dev/null || echo "(none)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mutants-diff
+          path: mutants.out
+          if-no-files-found: ignore
+
+  all:
+    name: all mutants (shard ${{ matrix.shard }}/8)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tools
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo install cargo-mutants --locked --version "$CARGO_MUTANTS_VERSION"
+      - name: Mutants
+        run: |
+          set -uo pipefail
+          read -ra pkgs <<< "$PACKAGES"
+          args=()
+          for p in "${pkgs[@]}"; do args+=(-p "$p"); done
+          cargo mutants "${args[@]}" --shard "${{ matrix.shard }}/8"
+          code=$?
+          # 2: missed mutants, 3: timeouts: reported, not failures.
+          case $code in
+            0) ;;
+            2 | 3) echo "::warning title=mutants::$(wc -l < mutants.out/missed.txt) mutant(s) no test caught (shard ${{ matrix.shard }})" ;;
+            *) exit "$code" ;;
+          esac
+      - name: Report
+        if: always()
+        run: |
+          {
+            echo "### Shard ${{ matrix.shard }}: $(wc -l < mutants.out/caught.txt 2>/dev/null || echo 0) caught, $(wc -l < mutants.out/missed.txt 2>/dev/null || echo 0) missed"
+            echo '```'
+            cat mutants.out/missed.txt 2>/dev/null
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mutants-shard-${{ matrix.shard }}
+          path: mutants.out
+          if-no-files-found: ignore

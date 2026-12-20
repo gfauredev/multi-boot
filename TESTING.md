@@ -7,6 +7,10 @@
 - [Boot Tests](#boot-tests)
 - [Real ISOs](#real-isos)
   - [Windows](#windows)
+- [Command Line, End to End](#command-line-end-to-end)
+- [Power Loss](#power-loss)
+- [Fuzzing](#fuzzing)
+- [Mutation Testing](#mutation-testing)
 - [By Hand](#by-hand)
 - [Real Hardware](#real-hardware)
 - [Sending Results](#sending-results)
@@ -37,9 +41,11 @@ ci/local.sh results       # what passed, what failed, where the logs are
 
 | Layer                   | Command                                                     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Time (first run)                               |
 | ----------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| Build, lint, unit tests | `ci/local.sh check`                                         | Builds every binary (UEFI x86_64/aarch64/ia32, BIOS, CLI, Windows helper), rustfmt, nixfmt, clippy for each target, shellcheck and actionlint, `cargo test` and its line coverage (`ci/coverage.sh`: at least 80%), the oracles (the CLI's drives checked by `fsck.exfat`, `sgdisk`, `fsck.fat`, persistence files by `e2fsck`, the persistence overlay by `isoinfo`/`xorriso`), the Windows CLI under Wine (`windows-cli`), and a rebuild to check reproducibility | 10-30 min                                      |
-| Boot tests              | `ci/local.sh vm [TEST...]`                                  | 26 QEMU/KVM boots of test payloads (ISO, `.img`, `.efi`) and a NixOS ISO through each handoff, plus the ignore files, non-destructive installs and persistence, on GPT/MBR, exFAT/FAT32 drives, under UEFI, Secure Boot and legacy BIOS (`nix/vm-tests.nix`)                                                                                                                                                                                                        | 1-3 min each, plus building the NixOS ISO once |
+| Build, lint, unit tests | `ci/local.sh check`                                         | Builds every binary (UEFI x86_64/aarch64/ia32, BIOS, CLI, Windows helper), rustfmt, nixfmt, clippy for each target, shellcheck and actionlint, `cargo test` and its line coverage (`ci/coverage.sh`: at least 80%), the oracles (the CLI's drives checked by `fsck.exfat`, `sgdisk`, `fsck.fat`, persistence files by `e2fsck`, the persistence overlay by `isoinfo`/`xorriso`), the power-loss test, the Windows CLI under Wine (`windows-cli`), and a rebuild to check reproducibility | 10-30 min                                      |
+| Boot tests              | `ci/local.sh vm [TEST...]`                                  | 29 QEMU/KVM boots of test payloads (ISO, `.img`, `.efi`, an El Torito diskette) and a NixOS ISO through each handoff, plus the ignore files, non-destructive installs and persistence, on GPT/MBR, exFAT/FAT32 drives, under UEFI (x86_64, aarch64, ia32), Secure Boot and legacy BIOS (`nix/vm-tests.nix`)                                                                                                                                                       | 1-3 min each, plus building the NixOS ISO once |
 | Real ISOs               | `ci/local.sh iso NAME [EXPERIMENT]`, `ci/local.sh isos SET` | Downloads a current, unmodified Linux, BSD, Windows or tool image (ISO, disk image or EFI application), puts it on a fresh multiboot drive and boots it under QEMU/KVM; decides from the VM's behaviour (a DHCP request, a known screen, Windows installed) whether it reached its own environment (`ci/real-iso/`)                                                                                                                                                 | Linux: 3-10 min; Windows: 30 min to hours      |
+| Command line            | `ci/e2e/cli.sh`, `ci/e2e/cli.ps1`                           | Every command as a user runs it, on image files and real block devices, on Linux, macOS and Windows; an upgrade from the previous release, then a boot                                                                                                                                                                                                                                                                                                                | 1-5 min                                        |
+| Fuzzing, mutants        | `cargo +nightly fuzz run T`, `cargo mutants`                | libFuzzer on every parser of drive and image contents; mutation testing of the library crates                                                                                                                                                                                                                                                                                                                                                                       | as long as you let them                        |
 | By hand                 | `nix run .#qemu -- …`                                       | Boots any drive image in a window: UEFI, Secure Boot or legacy BIOS                                                                                                                                                                                                                                                                                                                                                                                                 | —                                              |
 | Real hardware           | `multiboot install /dev/sdX`, `multiboot logs /dev/sdX`     | Actual PCs and sticks (see below)                                                                                                                                                                                                                                                                                                                                                                                                                                   | —                                              |
 
@@ -128,9 +134,13 @@ Verdicts:
 - **Linux, BSD, tools:** PASS once the booted system asks for a DHCP lease. Only
   a booted OS does that; the firmware never touches the network. Some pass on a
   screen only they show, read by OCR (`pass_re` in `ci/real-iso/run.sh`):
-  Memtest86+'s test screen, FreeBSD's installer, OpenBSD's installer and
+  Memtest86+'s test screen, FreeBSD's installer, OpenBSD's installer,
   OPNsense's console (OPNsense gets a second network card, its WAN, which asks
-  for the lease). Archives (`.zip`, `.bz2`, `.xz`) are unpacked first, and
+  for the lease), TrueNAS's console menu, the login prompts of Alpine and Void,
+  Tails' Welcome Screen and the FreeDOS installer (a diskette image: floppy
+  emulation, BIOS only). Each fails at once on a failure screen: an initramfs
+  shell, a kernel panic, or an installer that found no medium (Proxmox VE and
+  TrueNAS look for theirs by an ID file). Archives (`.zip`, `.bz2`, `.xz`) are unpacked first, and
   downloads with a published SHA-256 checked.
 - **Windows:** PASS once unattended Setup has applied the image to an empty 64
   GiB target disk and rebooted, which shows that Setup found its sources through
@@ -178,6 +188,82 @@ Each run leaves its files in `~/.cache/multiboot-tests/real-iso/JOB/out/`:
   leaves behind.
 
 > `ci/local.sh isos windows` runs all six Windows jobs one after the other
+
+## Command Line, End to End
+
+`ci/e2e/cli.sh` (Linux, macOS) and `ci/e2e/cli.ps1` (Windows) run every
+command as a user would: install (GPT/MBR, exFAT/FAT32, 4 KiB sectors, Secure
+Boot), add, list, explain, put, cat, rm, persistence, logs, update and check,
+and the refusals (a drive too small, a label too long, the system disk). They
+need a CLI and the test payloads:
+
+```bash
+mkdir -p td
+cp "$(nix build --no-link --print-out-paths .#test-iso-payload)" td/test.iso
+cp "$(nix build --no-link --print-out-paths .#test-disk-payload)" td/test.img
+cp "$(nix build --no-link --print-out-paths .#payload)/BOOTX64.EFI" td/tool.efi
+```
+
+```bash
+ci/e2e/cli.sh "$(nix build --no-link --print-out-paths .#default)/bin/multiboot" td file
+```
+
+`device` instead of `file` runs them on a loop device (Linux) or an attached
+image (macOS), with sudo; `upgrade OLD OUT` installs with an older CLI `OLD`,
+updates with the new one and keeps the drive as `OUT`, which
+`ci/e2e/boot.sh OUT "$(nix build --no-link --print-out-paths .#ovmf)/FV" MB-PAYLOAD-OK`
+boots. CI upgrades from the latest release.
+
+## Power Loss
+
+```bash
+nix build -L .#checks.x86_64-linux.power-loss
+```
+
+`nix/power-loss.sh` runs add, put, rm, persistence, update and install on exFAT
+and FAT32 drives with a CLI built with the `fault-injection` feature, and cuts
+the power at each of their writes in turn (`MB_FAULT_WRITES=N`: the Nth write
+is torn, half of its blocks written, and the process exits). After each cut:
+the drive is still recognized and keeps what it had, the file system is
+consistent or marked dirty, and once repaired as the OS would (`fsck`), the
+same command run again succeeds and leaves a drive that `fsck` and
+`multiboot check` accept. `CASES="fat32:put"` and `CUTS="12"` narrow a local run
+of the script.
+
+## Fuzzing
+
+```bash
+cd fuzz
+```
+
+```bash
+cargo +nightly run --example seeds -- corpus   # seeds: small exFAT, FAT32, GPT, ISO images, configs, logs
+```
+
+```bash
+cargo +nightly fuzz run -O fs corpus/fs -- -max_total_time=600
+```
+
+The targets (`cargo +nightly fuzz list`) cover every parser of what a drive or
+an image holds: `iso` (ISO 9660, El Torito, UDF, persistence patching), `fs`,
+`exfat`, `fat`, `gpt` (and MBR, disk images), `config`, `journal`, `answer`
+(Windows answer files) and `efi` (PE headers). A crash leaves its input in
+`artifacts/TARGET/`; `cargo +nightly fuzz run TARGET FILE` replays it.
+
+## Mutation Testing
+
+```bash
+cargo install cargo-mutants --locked
+```
+
+```bash
+cargo mutants -p mb-config -p mb-journal   # or: --in-diff change.diff
+```
+
+Each mutant (an operator, a constant or a function body changed) should make a
+unit test fail; the missed ones are listed in `mutants.out/missed.txt`. Pull
+requests are checked on their changed lines; the weekly run covers the library
+crates (`.cargo/mutants.toml` excludes formatting code).
 
 ## By Hand
 
@@ -284,8 +370,10 @@ stage starting only once the previous one passed:
 4. unit tests, with their line coverage in the job summary (and the LCOV file as
    the `coverage` artifact): the run fails below 80%, or more than 2 points
    below the previous run's (this branch's, else the default branch's); then the
-   oracles;
-5. boot tests (`nix/vm-tests.nix`);
+   oracles and the power-loss test;
+5. boot tests (`nix/vm-tests.nix`), and alongside them the command line end to
+   end on Linux, macOS and Windows (`.github/workflows/e2e.yml`) and a minute
+   of fuzzing per target (`.github/workflows/fuzz.yml`);
 6. real ISOs (`.github/workflows/real-isos.yml`): every job of
    `ci/real-iso/jobs.txt` on the default branch and for release tags; elsewhere
    one, picked at random. `[real-iso: windows]`, `[real-iso: secure-boot]` or
@@ -296,4 +384,9 @@ stage starting only once the previous one passed:
    naming `Cargo.toml`'s version (README, Releasing), which also pushes every
    package and the development shell to the `gfauredev` Cachix cache (secret
    `CACHIX_AUTH_TOKEN`) and deletes old releases (`ci/release-prune.sh`); a dry
-   run on branches that change the packaging.
+   run on branches that change the packaging; it needs the real ISOs and the
+   command-line tests.
+
+Apart from the pipeline: fuzzing for ten minutes per target every night
+(`fuzz.yml`), and mutation testing (`.github/workflows/mutants.yml`) of a pull
+request's changed lines and, weekly, of everything.

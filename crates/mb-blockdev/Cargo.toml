@@ -7,6 +7,11 @@ license.workspace = true
 
 [features]
 std = []
+# Power-loss testing only (nix/power-loss.sh), never in a release: with
+# MB_FAULT_WRITES=N in the environment, FileDevice's Nth write is torn
+# (half of its blocks written) and the process exits at once (status 99);
+# MB_FAULT_WRITES=0 counts the writes (one stderr line each).
+fault-injection = ["std"]
 
 [dependencies]
 

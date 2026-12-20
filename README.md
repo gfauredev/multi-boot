@@ -26,6 +26,7 @@ legacy BIOS, **as if each had been written to the drive directly**.
   - Disk first sectors holding the BIOS boot code
 - `.iso`, `.img`, `.efi` bootable images supported
   - Linux, BSDs, Windows, MemTest86…
+  - El Torito diskette images (floppy emulation, BIOS) such as FreeDOS's
 - Secure Boot supported (Microsoft-signed shim, your own key enrolled once)
 - Linux, macOS, Windows simple CLI
 - Auto persistence supported for Debian, Arch Linux, some derivatives
@@ -170,6 +171,10 @@ cargo build -p mb-efi --target x86_64-unknown-uefi
 ```bash
 nix flake check      # everything, including QEMU/KVM boot tests
 ```
+
+Besides unit and boot tests: real current ISOs booted in CI, the command line
+end to end on Linux, macOS and Windows, power cuts at every write, fuzzing and
+mutation testing ([TESTING.md](TESTING.md)).
 
 ```bash
 nix run .#qemu -- disk.img   # boot a drive image in QEMU + OVMF (--bios, --secure-boot, --target DISK)

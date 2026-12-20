@@ -59,7 +59,7 @@ jobs:
             # Only a SemVer tag naming Cargo.toml's version releases.
             ci/version.sh check "$GITHUB_REF_NAME"
             echo "mode=publish" >> "$GITHUB_OUTPUT"
-          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || git diff --name-only "$BEFORE" HEAD 2>/dev/null | grep -qE '^(packaging/|\.github/workflows/release\.yml|ci/version\.sh|ci/release-prune\.sh|nix/|crates/mb-cli/|crates/mb-blockdev/)' ||
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || git diff --name-only "$BEFORE" HEAD 2>/dev/null | grep -qE '^(packaging/|\.github/workflows/release\.yml|ci/version\.sh|ci/release-prune\.sh|ci/e2e/|nix/|crates/mb-cli/|crates/mb-blockdev/)' ||
                ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
             echo "mode=dry-run" >> "$GITHUB_OUTPUT"
           else
@@ -201,40 +201,13 @@ jobs:
             target/aarch64-apple-darwin/release/multiboot target/x86_64-apple-darwin/release/multiboot
           lipo -info "assets/multiboot-$VERSION-macos"
           cargo test --locked -p mb-cli -p mb-blockdev
-      - name: Test on an image file
-        run: |
-          set -euxo pipefail
-          mb=$PWD/assets/multiboot-$VERSION-macos
-          $mb --version | grep -qx "multiboot $VERSION"
-          cd "$RUNNER_TEMP"
-          mkfile -n 1g stick.img
-          $mb install stick.img --yes --seed 1
-          for f in test.iso test.img tool.efi; do $mb add stick.img "$GITHUB_WORKSPACE/testdata/$f" --dest /isos; done
-          $mb list stick.img | tee list.txt
-          grep -q 'disk image (GPT' list.txt
-          grep -q 'EFI application (x64)' list.txt
-          $mb explain stick.img
-          $mb check stick.img
+      # The release binary through the end-to-end tests (as in e2e.yml).
+      - name: Test on image files
+        env:
+          MB_VERSION: ${{ env.VERSION }}
+        run: ci/e2e/cli.sh "assets/multiboot-$VERSION-macos" testdata file
       - name: Test on a disk (/dev/diskN)
-        run: |
-          set -euxo pipefail
-          mb=$PWD/assets/multiboot-$VERSION-macos
-          cd "$RUNNER_TEMP"
-          mkfile -n 1g disk.img
-          dev=$(hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount disk.img | awk 'NR==1 {print $1}')
-          echo "attached as $dev"
-          trap 'hdiutil detach "$dev" -force || true' EXIT
-          sudo "$mb" install "$dev" --yes --seed 1
-          # macOS may mount the new volumes: add unmounts them first.
-          sleep 3
-          sudo "$mb" add "$dev" "$GITHUB_WORKSPACE/testdata/tool.efi" --dest /isos
-          sudo "$mb" list "$dev" | grep '/isos/tool.efi' > /dev/null
-          sudo "$mb" check "$dev"
-          diskutil list "$dev"
-          # The system disk is refused.
-          root=$(diskutil info / | awk -F: '/Part of Whole/ {gsub(/ /, "", $2); print "/dev/" $2}')
-          if sudo "$mb" install "$root" --yes 2>err.txt; then exit 1; fi
-          grep -q 'holds the running system' err.txt
+        run: ci/e2e/cli.sh "assets/multiboot-$VERSION-macos" testdata device
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: assets-macos
@@ -250,6 +223,7 @@ jobs:
       run:
         shell: pwsh
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: assets-linux
@@ -258,51 +232,12 @@ jobs:
         with:
           name: testdata
           path: testdata
-      - name: Test on an image file
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          $mb = (Resolve-Path "assets/multiboot-$env:VERSION-x86_64-windows.exe").Path
-          if ((& $mb --version) -ne "multiboot $env:VERSION") { throw 'version' }
-          $img = "$env:RUNNER_TEMP\stick.img"
-          fsutil file createnew $img 1073741824
-          & $mb install $img --yes --seed 1
-          foreach ($f in 'test.iso', 'test.img', 'tool.efi') { & $mb add $img "testdata\$f" --dest /isos }
-          $list = & $mb list $img | Out-String
-          Write-Output $list
-          if ($list -notmatch 'disk image \(GPT') { throw 'img missing' }
-          if ($list -notmatch 'EFI application \(x64\)') { throw 'efi missing' }
-          & $mb explain $img
-          & $mb check $img
+      - name: Test on image files
+        env:
+          MB_VERSION: ${{ env.VERSION }}
+        run: ci/e2e/cli.ps1 -Mb "assets/multiboot-$env:VERSION-x86_64-windows.exe" -TestData testdata -Mode file
       - name: Test on a disk (\\.\PhysicalDriveN)
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          $mb = (Resolve-Path "assets/multiboot-$env:VERSION-x86_64-windows.exe").Path
-          $vhd = "$env:RUNNER_TEMP\disk.vhdx"
-          "create vdisk file=`"$vhd`" maximum=1024 type=expandable`nattach vdisk" | Out-File -Encoding ascii "$env:RUNNER_TEMP\dp.txt"
-          diskpart /s "$env:RUNNER_TEMP\dp.txt"
-          $n = (Get-DiskImage -ImagePath $vhd | Get-Disk).Number
-          $disk = "\\.\PhysicalDrive$n"
-          Write-Output "attached as $disk"
-          & $mb install $disk --yes --seed 1
-          Start-Sleep 3
-          Get-Partition -DiskNumber $n | Format-Table
-          # Windows mounts the new data partition: add locks and dismounts it.
-          & $mb add $disk testdata\tool.efi --dest /isos
-          $list = & $mb list $disk | Out-String
-          Write-Output $list
-          if ($list -notmatch '/isos/tool.efi') { throw 'tool.efi missing' }
-          & $mb check $disk
-          # The system disk is refused.
-          $sys = (Get-Partition -DriveLetter ($env:SystemDrive.TrimEnd(':'))).DiskNumber
-          $PSNativeCommandUseErrorActionPreference = $false
-          $err = & $mb install "\\.\PhysicalDrive$sys" --yes 2>&1 | Out-String
-          if ($LASTEXITCODE -eq 0 -or $err -notmatch 'running system') { throw "system disk not refused: $err" }
-          Dismount-DiskImage -ImagePath $vhd
-          # The refusal above set $LASTEXITCODE, with which the step would
-          # end.
-          $global:LASTEXITCODE = 0
+        run: ci/e2e/cli.ps1 -Mb "assets/multiboot-$env:VERSION-x86_64-windows.exe" -TestData testdata -Mode device
 
   publish:
     needs: [linux, macos, windows]
