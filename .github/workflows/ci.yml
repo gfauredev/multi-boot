@@ -1,8 +1,23 @@
 name: ci
 
+# The whole pipeline, in this order, each stage starting only once the
+# previous one passed:
+#   1. formatting (Rust, Nix)
+#   2. lints (clippy for the host, UEFI and BIOS crates; shellcheck and
+#      actionlint for the scripts and workflows)
+#   3. build (CLI, UEFI and BIOS binaries, test images), reproducibility
+#   4. unit tests, with the line coverage report (job summary); fails below
+#      80% or more than 2 points below the previous run's; then the oracles
+#      (drives checked with independent tools)
+#   5. boot tests (QEMU/KVM + OVMF, hermetic)
+#   6. real ISOs (.github/workflows/real-isos.yml): every one on the
+#      default branch, one picked at random elsewhere
+#   7. release (.github/workflows/release.yml): published from the default
+#      branch, with the Nix build pushed to Cachix; a dry run on other
+#      branches changing the packaging; none for pull requests.
 on:
   push:
-    paths-ignore: ['**.md', 'docs/**', 'ci/real-iso/**', '.github/workflows/real-isos.yml']
+    paths-ignore: ['**.md', 'docs/**']
   pull_request:
   workflow_dispatch:
 
@@ -11,11 +26,12 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Never cancel a run of the default branch: it may be releasing.
+  cancel-in-progress: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
 
 jobs:
-  build:
-    name: build, lint, unit tests, oracles
+  checks:
+    name: format, lint, build, unit tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -23,21 +39,61 @@ jobs:
         with:
           extra_nix_config: |
             system-features = nixos-test benchmark big-parallel kvm
-      - name: Build and check
+            extra-substituters = https://gfauredev.cachix.org
+            extra-trusted-public-keys = gfauredev.cachix.org-1:mGOZ5I0bDVatgwLhbuTasIiWpVjgCyMFjfIZEPjmQfM=
+      - name: Format
         run: |
-          ci/run.sh build nix build -L --keep-going --no-link \
-            .#cli .#efiAll .#test-iso-payload .#test-iso-bios-payload \
+          ci/run.sh format nix build -L --keep-going --no-link \
             .#checks.x86_64-linux.fmt \
+            .#checks.x86_64-linux.nixfmt
+      - name: Lint
+        run: |
+          ci/run.sh lint nix build -L --keep-going --no-link \
             .#checks.x86_64-linux.clippy \
             .#checks.x86_64-linux.clippy-uefi \
             .#checks.x86_64-linux.clippy-bios \
-            .#checks.x86_64-linux.tests \
-            .#checks.x86_64-linux.oracles
+            .#checks.x86_64-linux.lint-scripts
+      - name: Build
+        run: |
+          ci/run.sh build nix build -L --keep-going --no-link \
+            .#cli .#efiAll .#test-iso-payload .#test-iso-bios-payload
       - name: Reproducibility
         run: ci/run.sh reproducibility nix build -L --no-link --rebuild .#efiAll .#cli
+      - name: Unit tests
+        run: ci/run.sh unit-tests nix build -L --no-link .#checks.x86_64-linux.tests
+      # The previous run's total: this branch's latest, else the default
+      # branch's (none on a first run: only the minimum applies).
+      - name: Previous coverage
+        uses: actions/cache/restore@v4
+        with:
+          path: coverage-baseline.txt
+          key: coverage-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            coverage-${{ github.ref }}-
+            coverage-refs/heads/${{ github.event.repository.default_branch }}-
+      - name: Coverage
+        run: |
+          ci/run.sh coverage nix build -L --no-link .#checks.x86_64-linux.coverage
+          cov=$(nix build --no-link --print-out-paths .#checks.x86_64-linux.coverage)
+          ci/coverage.sh "$cov" coverage-baseline.txt
+          mv coverage-baseline.txt.out coverage-baseline.txt
+          mkdir -p coverage && cp "$cov"/* coverage/
+      - name: Upload the coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage
+      - name: Save coverage
+        uses: actions/cache/save@v4
+        with:
+          path: coverage-baseline.txt
+          key: coverage-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Oracles
+        run: ci/run.sh oracles nix build -L --no-link .#checks.x86_64-linux.oracles
 
   vm:
     name: boot tests (QEMU/KVM + OVMF)
+    needs: checks
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -59,8 +115,27 @@ jobs:
         with:
           extra_nix_config: |
             system-features = nixos-test benchmark big-parallel kvm
+            extra-substituters = https://gfauredev.cachix.org
+            extra-trusted-public-keys = gfauredev.cachix.org-1:mGOZ5I0bDVatgwLhbuTasIiWpVjgCyMFjfIZEPjmQfM=
       - name: ${{ matrix.test }}
         run: ci/run.sh ${{ matrix.test }} nix build -L .#checks.x86_64-linux.${{ matrix.test }}
       - name: Report serial console
         if: always()
         run: ci/report-vm.sh
+
+  real-isos:
+    name: real ISOs
+    needs: vm
+    uses: ./.github/workflows/real-isos.yml
+    with:
+      # Every ISO on the default branch, one at random elsewhere.
+      scope: ${{ (github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && 'all' || 'random' }}
+
+  release:
+    name: release
+    needs: real-isos
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    secrets: inherit

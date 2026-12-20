@@ -338,6 +338,7 @@ if [ "$kind" = windows ]; then
         verdict=PASS reason="Setup applied the image to the target disk ($p) and rebooted after $elapsed s"
       fi
       # Setup's logs, wherever they ended up on the target disk.
+      # shellcheck disable=SC2016 # $WINDOWS.~BT is a directory name
       for f in setupact.log setuperr.log \
         '$WINDOWS.~BT/Sources/Panther/setupact.log' '$WINDOWS.~BT/Sources/Panther/setuperr.log' \
         Windows/Panther/setupact.log Windows/Panther/setuperr.log; do

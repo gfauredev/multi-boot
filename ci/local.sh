@@ -9,7 +9,7 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 dir=${MB_TEST_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/multiboot-tests}
 sys=x86_64-linux
-workflow=$repo/.github/workflows/real-isos.yml
+jobs_file=$repo/ci/real-iso/jobs.txt
 
 if [ -t 1 ]; then
   bold=$'\e[1m' red=$'\e[31m' green=$'\e[32m' yellow=$'\e[33m' off=$'\e[0m'
@@ -56,11 +56,10 @@ vm_tests() {
     tr -d '[]"' | tr ',' '\n' | grep '^vm-'
 }
 
-# Real-ISO jobs from the CI matrix, one "NAME EXPERIMENT" per line (the
-# plain UEFI job has experiment "uefi" here).
+# Real-ISO jobs of the CI matrix, one "NAME EXPERIMENT" per line (the
+# plain UEFI job has experiment "uefi").
 iso_jobs() {
-  sed -n 's/^ *iso: \[\(.*\)\]$/\1/p' "$workflow" | tr -d ' ' | tr ',' '\n' | sed 's/$/ uefi/'
-  sed -n 's/^ *- {iso: \([^,]*\), experiment: \([^}]*\)}.*/\1 \2/p' "$workflow"
+  awk '!/^#/ && NF { print $1, $2 }' "$jobs_file"
 }
 
 need_kvm() {
@@ -157,7 +156,7 @@ cmd_doctor() {
 cmd_list() {
   say "boot tests (ci/local.sh vm TEST...; nix/vm-tests.nix)"
   vm_tests | sed 's/^/  /'
-  say "real-ISO jobs (ci/local.sh iso NAME [EXPERIMENT]; .github/workflows/real-isos.yml)"
+  say "real-ISO jobs (ci/local.sh iso NAME [EXPERIMENT]; ci/real-iso/jobs.txt)"
   iso_jobs | awk '{ printf "  %-20s %s\n", $1, $2 }'
   echo "  (the experiment gap-window, and any NAME with --iso FILE --kind K, also work)"
 }
@@ -170,6 +169,13 @@ cmd_check() {
   say "build, lint, unit tests, oracles"
   nix build -L --keep-going --no-link "$repo#cli" "$repo#efiAll" "$repo#test-iso-payload" \
     "$repo#test-iso-bios-payload" "${attrs[@]}"
+  say "unit test coverage (CI fails below 80%)"
+  cov=$(nix build --no-link --print-out-paths "$repo#checks.$sys.coverage")
+  if command -v jq >/dev/null; then
+    MAX_DROP=100 "$repo/ci/coverage.sh" "$cov"
+  else
+    cat "$cov/report.txt"
+  fi
   say "reproducibility (rebuild and compare)"
   nix build -L --no-link --rebuild "$repo#efiAll" "$repo#cli"
   say "check passed"

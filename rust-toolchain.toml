@@ -1,6 +1,6 @@
 [toolchain]
 channel = "1.97.0"
-components = ["rustfmt", "clippy", "rust-src", "rust-analyzer"]
+components = ["rustfmt", "clippy", "rust-src", "rust-analyzer", "llvm-tools"]
 targets = [
     "x86_64-unknown-uefi",
     "aarch64-unknown-uefi",

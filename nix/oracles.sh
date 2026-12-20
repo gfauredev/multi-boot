@@ -1,4 +1,5 @@
 # Creates drives with the host tool and checks them with independent tools.
+# shellcheck shell=bash disable=SC2154 # $out: set by Nix (runCommand)
 set -euo pipefail
 mkdir efi && head -c 65536 /dev/zero > efi/BOOTX64.EFI
 # fsck for the data partition, by the install arguments.
@@ -264,4 +265,4 @@ multiboot add disk.img a.iso --dest /isos
 if multiboot persistence disk.img /isos/a.iso 2>err.txt; then exit 1; fi
 grep -q 'not an ISO 9660 image' err.txt
 rm -rf live live-x deb ./*.iso p.img disk.img data.img
-mkdir $out
+mkdir "$out"

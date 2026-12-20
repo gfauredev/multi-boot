@@ -1,31 +1,36 @@
 name: release
 
-# A GitHub release, for every push to main and on demand, with:
+# Stage 7 of the ci workflow (called once every test passed): a GitHub
+# release, for every push to the default branch, with:
 # - Linux: the static binary and the Flatpak bundle;
 # - Windows: multiboot.exe (x86_64, cross-built with Nix), tested on a
 #   Windows runner on an image file and on a VHD attached as a physical
 #   drive;
 # - macOS: a universal binary (Apple silicon and Intel), built and tested
 #   on a macOS runner on an image file and on an attached raw disk image;
-# - the Secure Boot bundle when signed, and SHA256SUMS.
-# On other branches, a push changing the packaging runs everything as a dry
-# run: every build and test, then a draft release created, checked and
-# deleted again.
+# - the Secure Boot bundle when signed, and SHA256SUMS;
+# then the Nix build (every package of x86_64-linux and the development
+# shell) pushed to the gfauredev Cachix cache.
+# On other branches, a push changing the packaging, or a manual run of ci,
+# runs everything as a dry run: every build and test, then a draft release
+# created, checked and deleted again; nothing is pushed to Cachix.
 #
 # Secure Boot signing uses the repository secrets MB_SB_KEY (PEM private
 # key) and MB_SB_CERT (PEM certificate); without them, the release has no
 # Secure Boot bundle (`multiboot install --secure-boot` then needs one from
-# `nix run .#sign-bundle`).
+# `nix run .#sign-bundle`). Cachix uses the secret CACHIX_AUTH_TOKEN.
 on:
-  push:
-  workflow_dispatch:
+  workflow_call:
+    secrets:
+      MB_SB_KEY:
+        required: false
+      MB_SB_CERT:
+        required: false
+      CACHIX_AUTH_TOKEN:
+        required: false
 
 permissions:
   contents: read
-
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
 
 jobs:
   linux:
@@ -41,10 +46,11 @@ jobs:
         id: mode
         env:
           BEFORE: ${{ github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || [ "$GITHUB_REF" = refs/heads/main ]; then
+          if [ "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" ]; then
             echo "mode=publish" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "$BEFORE" HEAD 2>/dev/null | grep -qE '^(packaging/|\.github/workflows/release\.yml|nix/|crates/mb-cli/|crates/mb-blockdev/)' ||
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || git diff --name-only "$BEFORE" HEAD 2>/dev/null | grep -qE '^(packaging/|\.github/workflows/release\.yml|nix/|crates/mb-cli/|crates/mb-blockdev/)' ||
                ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
             echo "mode=dry-run" >> "$GITHUB_OUTPUT"
           else
@@ -52,6 +58,10 @@ jobs:
           fi
       - uses: cachix/install-nix-action@v31
         if: steps.mode.outputs.mode != 'skip'
+        with:
+          extra_nix_config: |
+            extra-substituters = https://gfauredev.cachix.org
+            extra-trusted-public-keys = gfauredev.cachix.org-1:mGOZ5I0bDVatgwLhbuTasIiWpVjgCyMFjfIZEPjmQfM=
       - name: Build (Nix)
         id: build
         if: steps.mode.outputs.mode != 'skip'
@@ -102,7 +112,7 @@ jobs:
             )
           elif [ "$MODE" = dry-run ]; then
             # Always use the public test key on dry-run branches so production
-            # signing keys are never exposed to non-main branches or artifacts.
+            # signing keys are never exposed to other branches or artifacts.
             cp nix/secureboot/test-key.pem "$keys/key.pem"
             cp nix/secureboot/test-cert.pem "$keys/cert.pem"
           else
@@ -200,16 +210,16 @@ jobs:
           dev=$(hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount disk.img | awk 'NR==1 {print $1}')
           echo "attached as $dev"
           trap 'hdiutil detach "$dev" -force || true' EXIT
-          sudo $mb install "$dev" --yes --seed 1
+          sudo "$mb" install "$dev" --yes --seed 1
           # macOS may mount the new volumes: add unmounts them first.
           sleep 3
-          sudo $mb add "$dev" "$GITHUB_WORKSPACE/testdata/tool.efi" --dest /isos
-          sudo $mb list "$dev" | grep '/isos/tool.efi' > /dev/null
-          sudo $mb check "$dev"
+          sudo "$mb" add "$dev" "$GITHUB_WORKSPACE/testdata/tool.efi" --dest /isos
+          sudo "$mb" list "$dev" | grep '/isos/tool.efi' > /dev/null
+          sudo "$mb" check "$dev"
           diskutil list "$dev"
           # The system disk is refused.
           root=$(diskutil info / | awk -F: '/Part of Whole/ {gsub(/ /, "", $2); print "/dev/" $2}')
-          if sudo $mb install "$root" --yes 2>err.txt; then exit 1; fi
+          if sudo "$mb" install "$root" --yes 2>err.txt; then exit 1; fi
           grep -q 'holds the running system' err.txt
       - uses: actions/upload-artifact@v4
         with:
@@ -343,3 +353,50 @@ jobs:
             published=1
             echo "::notice title=released::$tag"
           fi
+
+  cachix:
+    name: push the Nix build to Cachix
+    needs: [linux, publish]
+    if: needs.linux.outputs.mode == 'publish'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Token
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: |
+          if [ -z "$CACHIX_AUTH_TOKEN" ]; then
+            echo "::error title=Cachix::the CACHIX_AUTH_TOKEN secret is not set: nothing can be pushed to gfauredev.cachix.org"
+            exit 1
+          fi
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@v5
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+      # Substitutes from the cache and authenticates `cachix push`; the
+      # pushes below are explicit.
+      - uses: cachix/cachix-action@v16
+        with:
+          name: gfauredev
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          skipPush: true
+      - name: Build and push the packages
+        run: |
+          set -euo pipefail
+          mapfile -t attrs < <(nix eval --json .#packages.x86_64-linux --apply builtins.attrNames | jq -r '.[] | ".#packages.x86_64-linux." + .')
+          printf '%s\n' "${attrs[@]}"
+          nix build -L --no-link --print-out-paths "${attrs[@]}" | tee paths.txt
+          cachix push gfauredev < paths.txt
+      - name: Build and push the development shell
+        run: |
+          nix develop --profile dev-profile --command true
+          cachix push gfauredev dev-profile
+      - name: Summary
+        run: |
+          {
+            echo "### Pushed to [gfauredev.cachix.org](https://gfauredev.cachix.org)"
+            while read -r p; do echo "- \`$p\`"; done < paths.txt
+            echo "- development shell (\`nix develop\`)"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1061,17 +1061,4 @@ fn cmd_check(a: CheckArgs, ss: u32) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::parse_size;
-
-    #[test]
-    fn sizes() {
-        assert_eq!(parse_size("64M"), Ok(64 << 20));
-        assert_eq!(parse_size("1.5GiB"), Ok(3 << 29));
-        assert_eq!(parse_size("32k"), Ok(32 << 10));
-        assert_eq!(parse_size("4096"), Ok(4096));
-        for bad in ["-1G", "inf", "NaN", "1e30T", "12X", ""] {
-            assert!(parse_size(bad).is_err(), "{bad}");
-        }
-    }
-}
+mod tests;

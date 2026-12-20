@@ -1,0 +1,28 @@
+# Real-ISO jobs, one per line: NAME (ci/real-iso/isos.sh) and EXPERIMENT
+# (ci/real-iso/run.sh; "uefi" for the plain UEFI boot). CI runs them all on
+# the default branch and one picked at random elsewhere
+# (.github/workflows/real-isos.yml); ci/local.sh runs them on your machine.
+arch                 uefi
+ubuntu-server        uefi
+ubuntu-desktop       uefi
+fedora-workstation   uefi
+debian-live          uefi
+debian-netinst       uefi
+nixos                uefi
+almalinux            uefi
+opensuse-tumbleweed  uefi
+win10                uefi
+win11                uefi
+# Secure Boot with the current installers signed for it.
+fedora-workstation   secure-boot
+ubuntu-desktop       secure-boot
+debian-netinst       secure-boot
+win10                secure-boot
+win11                secure-boot
+# Legacy BIOS (SeaBIOS) with the installers' El Torito BIOS images.
+fedora-workstation   bios
+ubuntu-desktop       bios
+debian-netinst       bios
+arch                 bios
+win10                bios
+win11                bios

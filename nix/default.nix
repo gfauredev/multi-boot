@@ -223,6 +223,45 @@ in
 
   checks = {
     fmt = craneLib.cargoFmt { inherit src; };
+    # Nix files formatted with the flake's formatter (nix fmt).
+    nixfmt =
+      pkgs.runCommand "multiboot-nixfmt"
+        {
+          nativeBuildInputs = [ pkgs.nixfmt ];
+          src = lib.fileset.toSource {
+            root = ../.;
+            fileset = lib.fileset.fileFilter (f: f.hasExt "nix") ../.;
+          };
+        }
+        ''
+          cd $src
+          find . -name '*.nix' -print0 | xargs -0 nixfmt --check
+          touch $out
+        '';
+    # CI and test scripts (shellcheck) and GitHub workflows (actionlint,
+    # which runs shellcheck on their run: scripts too).
+    lint-scripts =
+      pkgs.runCommand "multiboot-lint-scripts"
+        {
+          nativeBuildInputs = [
+            pkgs.shellcheck
+            pkgs.actionlint
+          ];
+          src = lib.fileset.toSource {
+            root = ../.;
+            fileset = lib.fileset.unions [
+              ../ci
+              ../.github
+              ./oracles.sh
+            ];
+          };
+        }
+        ''
+          cd $src
+          find ci -name '*.sh' -print0 | xargs -0 shellcheck nix/oracles.sh
+          actionlint .github/workflows/*.yml
+          touch $out
+        '';
     clippy = craneLib.cargoClippy (
       common
       // {
@@ -254,6 +293,30 @@ in
       // {
         pname = "multiboot-tests";
         cargoArtifacts = hostDeps;
+      }
+    );
+    # Unit test line coverage of the host crates (cargo-llvm-cov): an LCOV
+    # file, the llvm-cov JSON summary and a text table, read by
+    # ci/coverage.sh (thresholds, CI job summary). Test-only files
+    # (src/tests.rs) are left out of the figures.
+    coverage = craneLib.mkCargoDerivation (
+      common
+      // {
+        pname = "multiboot-coverage";
+        cargoArtifacts = null;
+        doInstallCargoArtifacts = false;
+        nativeBuildInputs = [ pkgs.cargo-llvm-cov ];
+        CARGO_PROFILE = "dev";
+        buildPhaseCargoCommand = ''
+          cargoWithProfile llvm-cov test --locked --no-report
+        '';
+        installPhaseCommand = ''
+          mkdir -p $out
+          report() { cargoWithProfile llvm-cov report --ignore-filename-regex '/src/tests\.rs$' "$@"; }
+          report --lcov --output-path $out/lcov.info
+          report --json --summary-only --output-path $out/summary.json
+          report --summary-only | tee $out/report.txt
+        '';
       }
     );
     # Host tool output validated by independent tools.

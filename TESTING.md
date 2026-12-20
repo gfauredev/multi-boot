@@ -11,6 +11,7 @@
 - [Real Hardware](#real-hardware)
 - [Sending Results](#sending-results)
 - [Troubleshooting](#troubleshooting)
+- [In CI](#in-ci)
 
 <!--toc:end-->
 
@@ -36,7 +37,7 @@ ci/local.sh results       # what passed, what failed, where the logs are
 
 | Layer                   | Command                                                     | What it does                                                                                                                                                                                                                                                                                                                                                              | Time (first run)                               |
 | ----------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| Build, lint, unit tests | `ci/local.sh check`                                         | Builds every binary (UEFI x86_64/aarch64/ia32, BIOS, CLI, Windows helper), rustfmt, clippy for each target, `cargo test`, the oracles (the CLI's drives checked by `fsck.exfat`, `sgdisk`, `fsck.fat`, persistence files by `e2fsck`, the persistence overlay by `isoinfo`/`xorriso`), the Windows CLI under Wine (`windows-cli`), and a rebuild to check reproducibility | 10-30 min                                      |
+| Build, lint, unit tests | `ci/local.sh check`                                         | Builds every binary (UEFI x86_64/aarch64/ia32, BIOS, CLI, Windows helper), rustfmt, nixfmt, clippy for each target, shellcheck and actionlint, `cargo test` and its line coverage (`ci/coverage.sh`: at least 80%), the oracles (the CLI's drives checked by `fsck.exfat`, `sgdisk`, `fsck.fat`, persistence files by `e2fsck`, the persistence overlay by `isoinfo`/`xorriso`), the Windows CLI under Wine (`windows-cli`), and a rebuild to check reproducibility | 10-30 min                                      |
 | Boot tests              | `ci/local.sh vm [TEST...]`                                  | 25 QEMU/KVM boots of test payloads (ISO, `.img`, `.efi`) and a NixOS ISO through each handoff, plus the ignore files, non-destructive installs and persistence, on GPT/MBR, exFAT/FAT32 drives, under UEFI, Secure Boot and legacy BIOS (`nix/vm-tests.nix`)                                                                                                              | 1-3 min each, plus building the NixOS ISO once |
 | Real ISOs               | `ci/local.sh iso NAME [EXPERIMENT]`, `ci/local.sh isos SET` | Downloads a current, unmodified distribution or Windows ISO, puts it on a fresh multiboot drive and boots it under QEMU/KVM; decides from the VM's behaviour whether it reached its own environment (`ci/real-iso/`)                                                                                                                                                      | Linux: 3-10 min; Windows: 30 min to hours      |
 | By hand                 | `nix run .#qemu -- …`                                       | Boots any drive image in a window: UEFI, Secure Boot or legacy BIOS                                                                                                                                                                                                                                                                                                       | —                                              |
@@ -117,8 +118,8 @@ ci/local.sh isos win11 bios          # sets add up: all win11 jobs, plus all BIO
 
 `isos` takes `all` (the default), `linux`, `windows`, `uefi`, `bios`,
 `secure-boot`, an ISO name (`win10`: all its jobs) or one job (`win10-uefi`,
-`arch-bios`). The catalogue is in `ci/real-iso/isos.sh`, and the jobs are those
-of `.github/workflows/real-isos.yml`. Downloads are kept in
+`arch-bios`). The catalogue is in `ci/real-iso/isos.sh`, and the jobs (CI's too) in
+`ci/real-iso/jobs.txt`. Downloads are kept in
 `~/.cache/multiboot-tests/isos/`. A newer release (another URL) replaces its
 cached file, and `--refresh` forces a new download.
 
@@ -265,3 +266,27 @@ issue or a message.
 | a download fails (404)                                                  | the publisher moved the ISO: update `ci/real-iso/isos.sh`, or use `--iso FILE`                                                             |
 | Windows run asks for the sudo password at the end                       | the keep-alive stopped (e.g. a laptop slept); the run's results stay in `out/`, only the final disk check is missing                       |
 | a Linux ISO "times out" while its desktop is visible in the screenshots | it never asked for an address over DHCP; send the `out/` directory, the verdict may need a new rule                                        |
+
+## In CI
+
+`.github/workflows/ci.yml` runs one pipeline per push and pull request, each
+stage starting only once the previous one passed:
+
+1. formatting: `rustfmt`, `nixfmt`;
+2. lints: clippy (host, UEFI and BIOS crates), shellcheck and actionlint;
+3. build, then a rebuild to check reproducibility;
+4. unit tests, with their line coverage in the job summary (and the LCOV
+   file as the `coverage` artifact): the run fails below 80%, or more than 2
+   points below the previous run's (this branch's, else the default
+   branch's); then the oracles;
+5. boot tests (`nix/vm-tests.nix`);
+6. real ISOs (`.github/workflows/real-isos.yml`): every job of
+   `ci/real-iso/jobs.txt` on the default branch; elsewhere one, picked at
+   random. `[real-iso: windows]`, `[real-iso: secure-boot]` or
+   `[real-iso: bios]` in the commit message draw it from those jobs,
+   `[real-iso: all]` runs them all. A manual run of `real ISOs` takes any
+   set of jobs;
+7. release (`.github/workflows/release.yml`): published from the default
+   branch, which also pushes every package and the development shell to the
+   `gfauredev` Cachix cache (secret `CACHIX_AUTH_TOKEN`); a dry run on other
+   branches that change the packaging.
