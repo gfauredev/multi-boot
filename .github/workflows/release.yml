@@ -1,5 +1,3 @@
-name: release
-
 # Stage 7 of the ci workflow (called once every test passed): a GitHub
 # release, for every push to the default branch, with:
 # - Linux: the static binary and the Flatpak bundle;

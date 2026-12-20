@@ -1,5 +1,3 @@
-name: real ISOs
-
 # Boots real, unmodified distribution and Windows ISOs (the latest
 # releases, downloaded from their publishers at run time) from a multiboot
 # drive under QEMU/KVM + OVMF. Not hermetic and long (Windows Setup takes

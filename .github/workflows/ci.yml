@@ -1,5 +1,3 @@
-name: ci
-
 # The whole pipeline, in this order, each stage starting only once the
 # previous one passed:
 #   1. formatting (Rust, Nix)
