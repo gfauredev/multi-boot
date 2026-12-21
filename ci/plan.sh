@@ -224,7 +224,8 @@ for unit in "$@"; do
   elif [ "$records" = 1 ] && at=$(recorded "$key") && [ -n "$at" ]; then
     run=false why="passed with these inputs (recorded ${at%%T*})"
   else
-    run=true why="inputs changed"
+    # Changed inputs, or a run with these inputs that failed or was cancelled.
+    run=true why="not passed with these inputs"
   fi
   result=$(jq -c --arg u "$unit" --arg k "$key" --arg w "$why" --argjson r "$run" \
     '.[$u] = {run: $r, key: $k, why: $w}' <<<"$result")
