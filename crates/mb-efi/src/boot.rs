@@ -212,7 +212,24 @@ pub fn boot(ctx: &mut Ctx, i: usize) -> Result<(), String> {
                     base_len: size,
                 })
             }
-            None => Box::new(map),
+            // Images that need kernel arguments to find themselves on the
+            // partition window get them the same way.
+            None => match quirk_of(&plan, iso.is_some(), &mut map, size) {
+                Some((q, overlay)) => {
+                    log::info!(
+                        "boot quirk: {}: kernel arguments {:?} added to {}",
+                        q.name(),
+                        q.kernel_args(),
+                        overlay.patched.join(", ")
+                    );
+                    Box::new(mb_image::persist::Overlaid {
+                        dev: map,
+                        overlay,
+                        base_len: size,
+                    })
+                }
+                None => Box::new(map),
+            },
         }
     };
     let shared: Shared = Rc::new(RefCell::new(base));
@@ -507,6 +524,23 @@ pub fn boot(ctx: &mut Ctx, i: usize) -> Result<(), String> {
         core::mem::forget(r);
     }
     result
+}
+
+/// The boot quirk of an ISO booted through a partition window, if any
+/// (see `mb_image::quirks`), with its overlay.
+fn quirk_of(
+    plan: &mb_image::BootPlan,
+    is_iso: bool,
+    iso: &mut impl ReadAt,
+    iso_len: u64,
+) -> Option<(mb_image::quirks::Quirk, mb_image::persist::Overlay)> {
+    if !is_iso || plan.medium != Medium::Cd || plan.handoff != HandoffId::PartitionWindow {
+        return None;
+    }
+    mb_image::quirks::overlay(iso, iso_len)
+        .inspect_err(|e| log::warn!("boot quirks not checked: {e}"))
+        .ok()
+        .flatten()
 }
 
 /// The image's persistence, when configured and usable (else logged).

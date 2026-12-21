@@ -9,6 +9,7 @@ extern crate alloc;
 pub mod content;
 pub mod freebsd;
 pub mod persist;
+pub mod quirks;
 pub mod scan;
 pub mod windows;
 

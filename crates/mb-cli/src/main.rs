@@ -206,7 +206,8 @@ struct PersistenceArgs {
 struct IsoOverlayArgs {
     iso: PathBuf,
     out: PathBuf,
-    /// Kernel arguments (default: by the image's family).
+    /// Kernel arguments (default: the image's quirk if it has one, else
+    /// its persistence family's).
     #[arg(long)]
     args: Option<String>,
 }
@@ -1044,6 +1045,10 @@ fn cmd_explain(a: ExplainArgs, ss: u32) -> Result<()> {
         }
         if let Some(file) = cfg.image(&f.path).and_then(|c| c.persistence.clone()) {
             println!("{}", persistence::explain(&mut fs, f, &file, d.data.0));
+        } else if matches!(facts.content, Ok(mb_image::content::Content::Iso(_)))
+            && let Some(line) = persistence::explain_quirk(&mut fs, &f.path)
+        {
+            println!("{line}");
         }
     }
     if !any {

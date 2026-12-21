@@ -272,6 +272,13 @@ fn run(drive: u8) -> Result<(), String> {
                 }
                 None => None,
             };
+            // Images that need kernel arguments to find themselves on the
+            // partition window (none with persistence: it has its own).
+            let quirk = if window && persistence.is_none() {
+                boot::quirk_of(&mut disk, img.disk_offset.unwrap_or(0), img.size)
+            } else {
+                None
+            };
             let target = boot::Target {
                 path: &img.path,
                 label: &img.label,
@@ -279,6 +286,7 @@ fn run(drive: u8) -> Result<(), String> {
                 size: img.size,
                 entry: img.entry.as_ref().unwrap(),
                 persistence: persistence.as_ref(),
+                quirk: quirk.as_ref(),
             };
             let windows = cfg.windows_setup.then_some(data);
             if let Err(e) = boot::boot(&mut disk, &target, window, windows, nonce) {

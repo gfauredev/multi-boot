@@ -20,8 +20,8 @@ opnsense-img         uefi
 freebsd              uefi
 rocky                uefi
 hirens-bootcd-pe     uefi
-# Known to fail: Proxmox VE's installer looks for its ISO on whole disks
-# only (/sys/block/*, never a partition such as multiboot's window).
+# Proxmox VE's installer looks for its ISO on whole disks only: booted with
+# a kernel argument that widens its search (mb_image::quirks).
 proxmox-ve           uefi
 truenas              uefi
 alpine               uefi
@@ -47,6 +47,7 @@ debian-netinst       bios
 arch                 bios
 alpine               bios
 kali                 bios
+proxmox-ve           bios
 freedos              bios
 win10                bios
 win11                bios

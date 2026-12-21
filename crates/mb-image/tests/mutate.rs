@@ -1,6 +1,6 @@
 //! Damaged drives must not panic what the boot menus run on them: the
 //! partition table, the data file system, the scan, each image's facts and
-//! plan, disk-image windows and the persistence overlay. Two drives (exFAT
+//! plan, disk-image windows and the persistence and quirk overlays. Two drives (exFAT
 //! and FAT32 data partitions, holding an El Torito ISO with a casper
 //! layout, a disk image, an EFI file and a configuration) get random bytes
 //! changed in the GPT, the file system metadata, the ISO and the backup
@@ -216,6 +216,7 @@ fn menu_pipeline(dev: &mut impl BlockDevice) {
             {
                 let file = Ok((1 << 24, 16 << 20));
                 let _ = mb_image::persist::prepare("/p.dat", file, &mut m, f.node.data_length);
+                let _ = mb_image::quirks::overlay(&mut m, f.node.data_length);
             }
             let _ = fs.read(&f.node, 0, &mut [0u8; 4096]);
         }

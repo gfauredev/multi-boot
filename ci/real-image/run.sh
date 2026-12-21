@@ -13,8 +13,9 @@
 #            reboot). The test's answer file is the user answer file that
 #            multiboot merges; a FAT drive holds diagnostics and Setup logs.
 # Screenshots are taken periodically and OCR'd for the report.
-# Usage: ci/real-image/run.sh NAME [EXPERIMENT]   (needs /dev/kvm, nix, and
-#        sudo, unless run as root, for the Windows disk check)
+# Usage: ci/real-image/run.sh NAME [EXPERIMENT]   (needs nix, sudo, unless
+#        run as root, for the Windows disk check, and /dev/kvm: without it,
+#        QEMU emulates the CPU, many times slower, so raise LIMIT)
 # Environment (ci/local.sh sets these for local runs, see docs/TESTING.md):
 #   WORK         scratch directory (default /mnt/real-image)
 #   IMAGE_FILE     boot this image instead of downloading NAME's
@@ -213,7 +214,13 @@ multiboot explain stick.img | tee "$out/explain.txt"
 # an error", also when the image is the stick itself): EHCI for that one.
 usb='qemu-xhci'
 case $name in opnsense-img) usb='usb-ehci' ;; esac
-qemu=(qemu-system-x86_64 -enable-kvm -machine "$machine" -cpu host -smp "$(nproc)" -m 4096
+if [ -e /dev/kvm ]; then
+  accel=(-enable-kvm -cpu host)
+else
+  log "no /dev/kvm: QEMU emulates the CPU (TCG), many times slower"
+  accel=(-accel tcg,thread=multi -cpu max)
+fi
+qemu=(qemu-system-x86_64 "${accel[@]}" -machine "$machine" -smp "$(nproc)" -m 4096
   -vga std -serial file:serial.log -no-reboot
   -monitor unix:mon.sock,server=on,wait=off
   -device "$usb,id=usb"
@@ -531,7 +538,7 @@ fi
   echo "=== SUMMARY: $name ($kind): $verdict: $reason"
   echo "iso: $url"
   echo "--- multiboot boot log (persisted on the stick):"
-  grep -aE 'firmware:|BIOS|booting|window|RAM disk|starting|shim|Windows|helper|attach|disk order|swapped|HKLM|WARN|ERROR' "$out/boot-log.txt" | cut -c1-160 | head -n 30 || true
+  grep -aE 'firmware:|BIOS|booting|window|quirk|RAM disk|starting|shim|Windows|helper|attach|disk order|swapped|HKLM|WARN|ERROR' "$out/boot-log.txt" | cut -c1-160 | head -n 30 || true
   if [ -s "$out/setuperr.log" ] || [ -s "$out/setupact.log" ]; then
     echo "--- Setup errors (setuperr.log, setupact.log, logs found on the target disk):"
     cat "$out/setuperr.log" "$out/setupact.log" "$out"/setupact[23].log "$out"/found*.log "$out"/target-*err* 2>/dev/null | grep -aiE 'error|fail|cannot|could not|source|install\.(wim|esd)' |

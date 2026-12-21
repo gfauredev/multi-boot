@@ -169,6 +169,16 @@ const MAX_CFG: u32 = 256 << 10;
 
 /// Builds the overlay that adds `args` to every boot configuration file.
 pub fn overlay(dev: &mut impl ReadAt, iso_len: u64, args: &str) -> Result<Overlay, String> {
+    overlay_with(dev, iso_len, |text| patch_cfg(text, args))
+}
+
+/// Builds the overlay that replaces every boot configuration file (`*.cfg`)
+/// with `patch`'s version of it (`None`: unchanged).
+pub fn overlay_with(
+    dev: &mut impl ReadAt,
+    iso_len: u64,
+    mut patch: impl FnMut(&str) -> Option<String>,
+) -> Result<Overlay, String> {
     let err = |e: mb_iso::Error| alloc::format!("{e}");
     // Every record of every .cfg file, by extent.
     let mut files: BTreeMap<u32, (u32, Vec<u64>, String)> = BTreeMap::new();
@@ -206,7 +216,7 @@ pub fn overlay(dev: &mut impl ReadAt, iso_len: u64, args: &str) -> Result<Overla
         let Ok(text) = core::str::from_utf8(&data) else {
             continue;
         };
-        let Some(new) = patch_cfg(text, args) else {
+        let Some(new) = patch(text) else {
             continue;
         };
         let new = new.into_bytes();

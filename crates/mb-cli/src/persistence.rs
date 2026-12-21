@@ -3,6 +3,7 @@ use anyhow::{Context, Result, bail};
 use mb_blockdev::{BlockDevice, ExtentMap, ReadAt, Slice};
 use mb_config::CONFIG_PATH;
 use mb_image::persist::{self, Family};
+use mb_image::quirks;
 
 use crate::drive::{self, Drive};
 
@@ -248,8 +249,27 @@ fn write_config<D: BlockDevice>(fs: &mut mb_fs::DataFs<D>, cfg: &mb_config::Conf
     Ok(())
 }
 
-/// `iso-overlay`: writes the image as the virtual CD shows it with
-/// persistence turned on (for checking with other tools).
+/// `explain`: the boot quirk an ISO needs (see `mb_image::quirks`), if any.
+pub fn explain_quirk<D: BlockDevice>(fs: &mut mb_fs::DataFs<D>, image: &str) -> Option<String> {
+    let node = fs.lookup(image).ok()?;
+    let len = node.data_length;
+    let extents = fs.extents(&node).ok()?;
+    let mut m = ExtentMap::new(fs.device(), extents, len, 2048).ok()?;
+    match quirks::overlay(&mut m, len) {
+        Ok(Some((q, ov))) => Some(format!(
+            "quirk:   {}: kernel arguments {:?} added to {} (partition-window handoff)",
+            q.name(),
+            q.kernel_args(),
+            ov.patched.join(", ")
+        )),
+        Ok(None) => None,
+        Err(e) => Some(format!("quirk:   not checked: {e}")),
+    }
+}
+
+/// `iso-overlay`: writes the image as the virtual CD shows it with the
+/// image's quirk (`mb_image::quirks`) or persistence turned on (for checking
+/// with other tools).
 pub fn write_overlaid(
     iso: &std::path::Path,
     out: &std::path::Path,
@@ -258,13 +278,23 @@ pub fn write_overlaid(
     let file = std::fs::File::open(iso)?;
     let len = file.metadata()?.len();
     let mut dev = mb_blockdev::FileDevice::new(file, 2048, len.div_ceil(2048) * 2048, true);
-    let args = match args {
-        Some(a) => a.to_string(),
-        None => persist::family(&mut dev, len)
-            .map_err(anyhow::Error::msg)?
-            .kernel_args(),
+    let quirk = match args {
+        Some(_) => None,
+        None => quirks::overlay(&mut dev, len).map_err(anyhow::Error::msg)?,
     };
-    let ov = persist::overlay(&mut dev, len, &args).map_err(anyhow::Error::msg)?;
+    let ov = match (quirk, args) {
+        (Some((q, ov)), _) => {
+            println!("{}: kernel arguments {:?}", q.name(), q.kernel_args());
+            ov
+        }
+        (None, Some(a)) => persist::overlay(&mut dev, len, a).map_err(anyhow::Error::msg)?,
+        (None, None) => {
+            let a = persist::family(&mut dev, len)
+                .map_err(anyhow::Error::msg)?
+                .kernel_args();
+            persist::overlay(&mut dev, len, &a).map_err(anyhow::Error::msg)?
+        }
+    };
     for p in &ov.patched {
         println!("patched {p}");
     }

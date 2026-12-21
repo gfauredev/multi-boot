@@ -11,6 +11,7 @@ use core::ptr::addr_of;
 use mb_blockdev::{BlockDevice, ReadAt, Slice};
 use mb_gpt::{Guid, Table};
 use mb_image::persist::{Overlay, Persistence};
+use mb_image::quirks::Quirk;
 use mb_iso::BootEntry;
 
 use crate::bios::{self, Regs};
@@ -76,6 +77,33 @@ pub struct Target<'a> {
     pub entry: &'a BootEntry,
     /// Its persistence (see `persistence_of`).
     pub persistence: Option<&'a Persistence>,
+    /// Its boot quirk, when it has no persistence (see `quirk_of`).
+    pub quirk: Option<&'a (Quirk, Overlay)>,
+}
+
+/// The boot quirk of an ISO (see `mb_image::quirks`), with its overlay,
+/// when it has one and the hook can hold the overlay; else logged.
+pub fn quirk_of(disk: &mut BiosDisk, iso_offset: u64, iso_len: u64) -> Option<(Quirk, Overlay)> {
+    let bs = u64::from(disk.block_size());
+    let r = Slice::new(disk, iso_offset / bs, iso_len.div_ceil(bs))
+        .map_err(|e| format!("{e}"))
+        .and_then(|mut iso| mb_image::quirks::overlay(&mut iso, iso_len));
+    match r {
+        Ok(Some((q, ov))) if ov.sectors.len() > MAX_OVERLAY => {
+            log::warn!(
+                "boot quirk not used: {}: {} boot configuration sectors to patch (at most \
+                 {MAX_OVERLAY} in BIOS mode)",
+                q.name(),
+                ov.sectors.len()
+            );
+            None
+        }
+        Ok(q) => q,
+        Err(e) => {
+            log::warn!("boot quirks not checked: {e}");
+            None
+        }
+    }
 }
 
 /// The persistence configured for an ISO (`file` on the data partition at
@@ -260,7 +288,18 @@ pub fn boot(
     spec[4..8].copy_from_slice(&t.entry.load_rba.to_le_bytes());
     spec[12..14].copy_from_slice(&load_seg.to_le_bytes());
     spec[14..16].copy_from_slice(&t.entry.sector_count.to_le_bytes());
-    let overlay = t.persistence.map(|p| &p.overlay);
+    let overlay = t
+        .persistence
+        .map(|p| &p.overlay)
+        .or(t.quirk.map(|(_, o)| o));
+    if let Some((q, o)) = t.quirk {
+        log::info!(
+            "boot quirk: {}: kernel arguments {:?} added to {}",
+            q.name(),
+            q.kernel_args(),
+            o.patched.join(", ")
+        );
+    }
     if let Some(p) = t.persistence {
         log::info!(
             "persistence: {} ({}, {} MiB, label {:?}); kernel argument {:?} added to {}",
