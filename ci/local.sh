@@ -301,7 +301,7 @@ cmd_images() {
   done < <(image_jobs)
   [ ${#jobs[@]} -gt 0 ] || die "images: no job matches ${sets[*]} (ci/local.sh list)"
   need_kvm
-  printf '%s\n' "${jobs[@]}" | grep -q '^win' && sudo_keepalive
+  printf '%s\n' "${jobs[@]}" | grep '^win' >/dev/null && sudo_keepalive
   say "${#jobs[@]} real-image jobs: $(printf '%s, ' "${jobs[@]}" | sed 's/, $//')"
   for j in "${jobs[@]}"; do
     # shellcheck disable=SC2086 # "NAME EXPERIMENT"
@@ -310,7 +310,7 @@ cmd_images() {
   done
   say "real images"
   printf '  %s\n' "${results[@]}"
-  ! printf '%s\n' "${results[@]}" | grep -q '^FAIL'
+  ! printf '%s\n' "${results[@]}" | grep '^FAIL' >/dev/null
 }
 
 cmd_results() {

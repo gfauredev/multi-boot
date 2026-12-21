@@ -177,7 +177,7 @@ ci/local.sh doctor        # is this machine ready?
 ```
 
 ```bash
-ci/local.sh ci            # what CI runs on every push (~30-60 min the first time)
+ci/local.sh ci            # what CI runs on pull requests (~30-60 min the first time)
 ```
 
 ```bash
@@ -190,12 +190,16 @@ ci/local.sh results       # what passed, what failed, where the logs are
 
 ### Releasing
 
+Bump the version in a pull request and merge it into `main` once CI passes:
+
 ```bash
 ci/version.sh bump minor     # or: ci/version.sh set 1.2.0; ci/version.sh check
 ```
 
+Then tag `main` and push the SemVer tag (triggers `.github/workflows/cd.yml` directly, without re-running tests):
+
 ```bash
-git commit -am "Release $(ci/version.sh)" && git tag "v$(ci/version.sh)" && git push origin HEAD "v$(ci/version.sh)"
+git tag "v$(ci/version.sh)" && git push origin "v$(ci/version.sh)"
 ```
 
 ## Reference

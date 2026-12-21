@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Decides which test units of a CI run to run: a unit runs only if no run
 # passed with the same inputs, and a heavy unit (more than ~10 minutes)
-# only on the default branch and for tags.
+# only when HEAVY=1 (default: on pull requests, the default branch and
+# tags; draft pull requests pass HEAVY=0).
 #
 # Usage: ci/plan.sh UNIT...
 #   Prints {"UNIT": {"run": true|false, "key": "pass-UNIT-HASH", "why": ...}}
@@ -14,24 +15,25 @@
 # the Git trees of the files it reads, and some values. Once the unit
 # passes, the job records it twice (.github/actions/passed): an empty cache
 # entry and an artifact, both named after the key. A later run (of any
-# branch or tag, or of the same pull request; never of a fork) finding
-# either skips the unit:
-# - the cache entries, all listed in one request, are the fast path, but
-#   GitHub evicts them after 7 days unused;
-# - the artifacts last 90 days (the repository's retention) whether used or
-#   not, but take a request per key: looked up only for units still to run
-#   on the default branch and tags (where the long and scheduled tests
-#   run), so that a quiet week does not rerun them.
+# branch, pull request or tag; never trusted from a fork) finding either
+# skips the unit:
+# - the cache entries, all listed in one request, are the fast path within
+#   the same PR or on branches/tags, but GitHub evicts them after 7 days
+#   unused (and PR caches are scoped per PR to prevent fork poisoning);
+# - the artifacts last 90 days (the repository's retention) and carry
+#   head_repository_id == repository_id, so same-repo PRs safely reuse
+#   passes from earlier PRs. Candidate keys not in the cache are looked up
+#   in parallel.
 #
 # Environment:
 #   FORCE     "all", or units (separated by spaces or commas) to run anyway,
 #             heavy ones included (workflow_dispatch);
-#   HEAVY     1 to allow heavy units (default: on the default branch and
-#             tags only), 0 to refuse them;
+#   HEAVY     1 to allow heavy units (default: pull requests, default branch
+#             and tags), 0 to refuse them (draft pull requests);
 #   GH_TOKEN, GITHUB_REPOSITORY, GITHUB_REF: to find passed runs (without
 #             a token, every unit runs: nothing is known to have passed);
 #   DEFAULT_BRANCH (default: asked to GitHub);
-#   RECORDS   1 or 0: look up the artifacts (default: where HEAVY is 1);
+#   RECORDS   1 or 0: look up the artifacts (default: 1 when GH_TOKEN set);
 #   SECONDS_PER_TARGET (fuzz-*), PR_DIFF_FILE (mutants-diff: the change's
 #             diff).
 set -euo pipefail
@@ -91,6 +93,9 @@ inputs() {
     IN+=(git:ci/e2e git:.github/workflows/e2e.yml "${testdata[@]}"
       nix:packages.aarch64-darwin.default nix:packages.aarch64-darwin.efiAll
       nix:devShells.aarch64-darwin.default) ;;
+  flatpak)
+    IN+=(git:packaging/flatpak git:.github/workflows/e2e.yml
+      "nix:packages.$linux.cli-static" "nix:packages.$linux.sb-test-bundle") ;;
   fuzz-*)
     local s=${SECONDS_PER_TARGET:-60}
     # Nightly runs last 10 minutes per target.
@@ -104,16 +109,18 @@ inputs() {
     # Real images: from minutes to hours; the image's current download URL
     # (which names its version) is an input.
     HEAVY_UNIT=1
-    local id=${1#real-} name
-    name=$(awk -v id="$id" '!/^#/ && NF { e = ($2 == "uefi" ? "" : "-" $2); if ($1 e == id) print $1 }' ci/real-image/jobs.txt)
+    local id=${1#real-} name="" exp=""
+    read -r name exp < <(awk -v id="$id" '!/^#/ && NF { e = ($2 == "uefi" ? "" : "-" $2); if ($1 e == id) { print $1, $2; exit } }' ci/real-image/jobs.txt)
     [ -n "$name" ] || { echo "unknown real-image job: $id" >&2; exit 2; }
-    IN+=(git:ci/real-image git:.github/workflows/real-images.yml "image:$name"
-      "nix:packages.$linux.real-image-tools" "nix:packages.$linux.cli" "nix:packages.$linux.ovmf"
-      "nix:packages.$linux.ovmf-sb" "nix:packages.$linux.ovmf-sb-vars-mok"
-      "nix:packages.$linux.sb-test-bundle") ;;
-  release-dry-run)
-    IN+=(git:packaging git:nix "${rust[@]}" git:flake.nix git:flake.lock
-      git:.github/workflows/package.yml git:ci/version.sh git:ci/e2e) ;;
+    IN+=(git:ci/real-image/run.sh git:.github/workflows/real-images.yml "image:$name"
+      "nix:packages.$linux.real-image-tools" "nix:packages.$linux.cli")
+    case $name in
+    win*) IN+=(git:ci/real-image/autounattend.xml git:ci/real-image/mb-diag.cmd git:ci/real-image/mb-logcopy.cmd) ;;
+    esac
+    case $exp in
+    uefi) IN+=("nix:packages.$linux.ovmf") ;;
+    secure-boot) IN+=("nix:packages.$linux.ovmf-sb" "nix:packages.$linux.ovmf-sb-vars-mok" "nix:packages.$linux.sb-test-bundle") ;;
+    esac ;;
   *) echo "unknown unit: $1" >&2; exit 2 ;;
   esac
 }
@@ -174,25 +181,14 @@ heavy=${HEAVY:-}
 if [ -z "$heavy" ]; then
   heavy=0
   case ${GITHUB_REF:-} in
-  refs/tags/*) heavy=1 ;;
+  refs/pull/* | refs/tags/*) heavy=1 ;;
   "refs/heads/$default_branch") [ -n "$default_branch" ] && heavy=1 ;;
   esac
 fi
 force=" ${FORCE:-} "
 force=${force//,/ }
-records=${RECORDS:-$heavy}
+records=${RECORDS:-1}
 [ -n "${GH_TOKEN:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] || records=0
-
-# The creation date of an artifact named KEY made by a run of this
-# repository (not of a fork), if any.
-# On an error, gh prints the response body on stdout: nothing is recorded.
-recorded() { # KEY
-  local at
-  at=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$1&per_page=30" --jq '[.artifacts[]
-    | select(.workflow_run.head_repository_id == .workflow_run.repository_id)
-    | .created_at] | first // empty' 2>/dev/null) || return 0
-  echo "$at"
-}
 
 # Real images' download URLs, resolved in parallel from the publishers'
 # listings; unresolvable: a fresh value, so the unit runs (and reports the
@@ -203,7 +199,8 @@ for unit in "$@"; do
 done | sed -n 's/^image://p' | sort -u |
   xargs -r -P 8 -I{} sh -c 'timeout 60 ci/real-image/images.sh "$1" > "$2/image-$1" 2>/dev/null || echo "unresolved $(date +%s%N)" > "$2/image-$1"' sh {} "$tmp"
 
-result='{}'
+declare -A unit_key unit_heavy
+: > "$tmp/need_record"
 for unit in "$@"; do
   inputs "$unit"
   {
@@ -215,13 +212,40 @@ for unit in "$@"; do
     done
   } > "$tmp/inputs"
   key="pass-$unit-$(sha256sum "$tmp/inputs" | cut -c1-20)"
+  unit_key[$unit]=$key
+  unit_heavy[$unit]=$HEAVY_UNIT
+  if [[ "$force" != *" all "* && "$force" != *" $unit "* ]] &&
+    ! grep -qxF "$key" "$passed" &&
+    ! { [ "$HEAVY_UNIT" = 1 ] && [ "$heavy" != 1 ]; }; then
+    echo "$key" >> "$tmp/need_record"
+  fi
+done
+
+# Artifacts made by a run of this repository (not of a fork), looked up in
+# parallel for units not already found in the cache.
+if [ "$records" = 1 ] && [ -s "$tmp/need_record" ]; then
+  mkdir -p "$tmp/rec"
+  # shellcheck disable=SC2016 # expanded by sh
+  sort -u "$tmp/need_record" | xargs -r -P 8 -I{} sh -c '
+    at=$(gh api "repos/$1/actions/artifacts?name=$2&per_page=30" --jq "[.artifacts[]
+      | select((.expired | not) and .workflow_run.head_repository_id == .workflow_run.repository_id)
+      | .created_at] | first // empty" 2>/dev/null) || at=""
+    [ -z "$at" ] || printf "%s\n" "$at" > "$3/$2"
+  ' sh "$GITHUB_REPOSITORY" {} "$tmp/rec"
+fi
+
+result='{}'
+for unit in "$@"; do
+  key=${unit_key[$unit]}
+  HEAVY_UNIT=${unit_heavy[$unit]}
   if [[ "$force" == *" all "* || "$force" == *" $unit "* ]]; then
     run=true why="requested"
   elif grep -qxF "$key" "$passed"; then
     run=false why="passed with these inputs"
   elif [ "$HEAVY_UNIT" = 1 ] && [ "$heavy" != 1 ]; then
-    run=false why="heavy: default branch and tags only"
-  elif [ "$records" = 1 ] && at=$(recorded "$key") && [ -n "$at" ]; then
+    run=false why="heavy: skipped on draft PR"
+  elif [ "$records" = 1 ] && [ -s "$tmp/rec/$key" ]; then
+    at=$(cat "$tmp/rec/$key")
     run=false why="passed with these inputs (recorded ${at%%T*})"
   else
     # Changed inputs, or a run with these inputs that failed or was cancelled.

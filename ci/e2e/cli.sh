@@ -119,7 +119,7 @@ file_mode() {
 
   step "persistence"
   mb persistence stick.img /isos/test.iso --size 16M
-  mb cat stick.img /multiboot/config.json | grep -q '"persistence": "/persistence/test.dat"' ||
+  mb cat stick.img /multiboot/config.json | grep '"persistence": "/persistence/test.dat"' >/dev/null ||
     fail "persistence not configured"
   mb list stick.img > /dev/null
   mb persistence stick.img /isos/test.iso --remove
@@ -137,7 +137,7 @@ file_mode() {
   mb cat stick.img /multiboot/config.json > before.json
   mb update stick.img
   mb cat stick.img /multiboot/config.json | cmp - before.json
-  mb list stick.img | grep -q '^/isos/test\.iso' || fail "update lost an image"
+  mb list stick.img | grep '^/isos/test\.iso' >/dev/null || fail "update lost an image"
   mb check stick.img
 
   step "install (MBR, FAT32, 512 MiB data partition)"
@@ -224,7 +224,7 @@ device_mode() {
   step "update on $DEV"
   mb update "$DEV"
   mb check "$DEV"
-  mb logs "$DEV" -n 0 | grep -q '(host: update)' || fail "no update session in the log"
+  mb logs "$DEV" -n 0 | grep '(host: update)' >/dev/null || fail "no update session in the log"
   case $(uname -s) in
     Linux) sudo sfdisk -d "$DEV" ;;
     Darwin) diskutil list "$DEV" ;;

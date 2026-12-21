@@ -215,12 +215,22 @@ multiboot explain stick.img | tee "$out/explain.txt"
 usb='qemu-xhci'
 case $name in opnsense-img) usb='usb-ehci' ;; esac
 if [ -e /dev/kvm ]; then
-  accel=(-enable-kvm -cpu host)
+  # Windows guests under nested KVM (e.g. GitHub Actions on Azure) freeze
+  # or crawl without Hyper-V enlightenments: hv_relaxed disables strict
+  # watchdog timeouts, hv_spinlocks yields on preempted lock holders, and
+  # hv_time/hv_synic/hv_stimer/hv_vapic/hv_tlbflush/hv_ipi replace costly
+  # emulated timers and APIC/IPI exits.
+  cpu=host
+  if [ "$kind" = windows ] || [[ $name == hirens* ]]; then
+    cpu=host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_vpindex,hv_runtime,hv_time,hv_synic,hv_stimer,hv_tlbflush,hv_ipi,hv_frequencies
+  fi
+  accel=(-enable-kvm -cpu "$cpu")
 else
   log "no /dev/kvm: QEMU emulates the CPU (TCG), many times slower"
   accel=(-accel tcg,thread=multi -cpu max)
 fi
 qemu=(qemu-system-x86_64 "${accel[@]}" -machine "$machine" -smp "$(nproc)" -m 4096
+  -rtc base=utc,clock=host
   -vga std -serial file:serial.log -no-reboot
   -monitor unix:mon.sock,server=on,wait=off
   -device "$usb,id=usb"
@@ -346,7 +356,7 @@ shot() { # take a screenshot, OCR it into ocr.txt
 dhcp_seen() {
   local p
   for p in net*.pcap; do
-    [ -s "$p" ] && tcpdump -nr "$p" 'udp port 67 or udp port 68' 2>/dev/null | grep -q . && return 0
+    [ -s "$p" ] && tcpdump -nr "$p" 'udp port 67 or udp port 68' 2>/dev/null | grep . >/dev/null && return 0
   done
   return 1
 }
@@ -410,7 +420,7 @@ while kill -0 $qpid 2>/dev/null; do
     break
   fi
   if [ "$kind" = windows ] && [ "$experiment" = secure-boot ] && [ $((t % 20)) -lt 2 ] &&
-    mtype -i answer.img ::diag.txt 2>/dev/null | grep -q .; then
+    mtype -i answer.img ::diag.txt 2>/dev/null | grep . >/dev/null; then
     verdict=PASS reason="Windows PE runs under Secure Boot (answer file executed after $t s)"
     sleep 10
     shot $((SECONDS - start))

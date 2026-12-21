@@ -22,9 +22,9 @@ dir /s /b X:\setup*.log >%D%\logpaths.txt 2>nul
 set /a K=0
 for /f "usebackq delims=" %%f in ("%D%\logpaths.txt") do call :grab "%%f"
 :wait
-ping -n 3 127.0.0.1 >nul
+ping -n 16 127.0.0.1 >nul
 rem Until Windows PE stops (bounded: about 5 hours).
-if %N% lss 8000 goto loop
+if %N% lss 1200 goto loop
 exit /b 0
 
 :grab

@@ -2,9 +2,9 @@
 # Chooses the real-image jobs of a CI run (ci/real-image/jobs.txt) and prints
 # them as a JSON matrix: [{"id": ..., "image": ..., "experiment": ...}].
 # Usage: ci/real-image/plan.sh SCOPE
-#   SCOPE: all       every job (default branch and tags);
-#          tagged    the jobs a commit message tag asks for (other branches
-#                    and pull requests; none without a tag):
+#   SCOPE: all       every job (ready pull requests and default branch);
+#          tagged    the jobs a commit message or PR tag asks for (draft pull
+#                    requests; none without a tag):
 #                    "[real-image: all]", "[real-image: windows]",
 #                    "[real-image: secure-boot]", "[real-image: bios]" or
 #                    "[real-image: ID]" (several add up);

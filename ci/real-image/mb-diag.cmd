@@ -21,4 +21,4 @@ echo list partition>> X:\mb-dp.txt
 echo == diskpart>> %OUT%
 diskpart /s X:\mb-dp.txt>> %OUT% 2>&1
 echo == end>> %OUT%
-call %1\mb-logcopy.cmd %1
+start /min "" cmd /c %1\mb-logcopy.cmd %1

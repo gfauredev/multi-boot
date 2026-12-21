@@ -1,9 +1,9 @@
 # Boots real, unmodified images (distribution and Windows ISOs, disk
 # images, EFI applications: the latest releases, downloaded from their
-# publishers at run time) from a multiboot
-# drive under QEMU/KVM + OVMF. Not hermetic and long (Windows Setup takes
-# hours here). Stage 6 of the ci workflow: every job of ci/real-image/jobs.txt
-# on the default branch and for tags; elsewhere only the jobs a commit
+# publishers at run time) from a multiboot drive under QEMU/KVM + OVMF.
+# Not hermetic and long (Windows Setup takes tens of minutes). Stage 6 of
+# the ci workflow: every job of ci/real-image/jobs.txt on ready pull
+# requests and default-branch runs; on draft PRs only the jobs a commit
 # message tag asks for (e.g. "[real-image: windows]", "[real-image: nixos]",
 # see ci/real-image/plan.sh). Either way, a job runs only if its inputs (the
 # image's current download URL, the test scripts, the tools) changed since it
@@ -44,8 +44,20 @@ jobs:
         id: scope
         env:
           SCOPE: ${{ inputs.scope }}
-          MSG: ${{ github.event.head_commit.message }}
+          HEAD_MSG: ${{ github.event.head_commit.message }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
         run: |
+          set -euo pipefail
+          # On pull_request events head_commit is empty; fall back to the PR
+          # title/body and HEAD commit message so [real-image: ...] tags work
+          # on draft PRs too.
+          if [ -n "$HEAD_MSG" ]; then
+            MSG=$HEAD_MSG
+          else
+            MSG=$(printf '%s\n%s\n%s\n' "$PR_TITLE" "$PR_BODY" "$(git log -1 --format=%B HEAD^2 2>/dev/null || git log -1 --format=%B)")
+          fi
+          export MSG
           matrix=$(ci/real-image/plan.sh "$SCOPE")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "### Real images ($SCOPE): $(jq length <<<"$matrix") in scope" >> "$GITHUB_STEP_SUMMARY"
@@ -63,10 +75,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           MATRIX: ${{ steps.scope.outputs.matrix }}
-          # On demand: every job asked for; a commit message tag also asks
-          # for heavy jobs off the default branch.
           FORCE: ${{ github.event_name == 'workflow_dispatch' && 'all' || inputs.force }}
-          HEAVY: ${{ inputs.scope == 'all' && '' || '1' }}
+          # Any image placed in scope (all on ready PR/main, or explicitly tagged) is allowed to run.
+          HEAVY: '1'
         run: |
           set -euo pipefail
           if [ "$MATRIX" = '[]' ]; then

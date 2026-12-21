@@ -1,5 +1,13 @@
-# The whole pipeline, in this order, each stage starting only once the
-# previous one passed:
+# PR-first CI pipeline. Full verification runs on pull requests (non-draft)
+# before merging into the default branch; pushes to the default branch skip
+# immediately (in ~4 s) when the pushed Git tree already passed full CI in
+# the merged PR (pass-tree-<sha> artifact). Draft PRs run only the fast
+# checks (plus any "[real-image: ...]" tagged images) until marked ready
+# for review.
+#
+# Stages, each starting only once the previous one passed:
+#   0. gate: on default-branch pushes, skip the whole pipeline if this exact
+#      Git tree already passed full CI.
 #   1. formatting (Rust, Nix)
 #   2. lints (clippy for the host, UEFI and BIOS crates; shellcheck and
 #      actionlint for the scripts and workflows)
@@ -8,75 +16,101 @@
 #      80% or more than 2 points below the previous run's; then the oracles
 #      (drives checked with independent tools)
 #   5. boot tests (QEMU/KVM + OVMF, hermetic; x86_64, aarch64 and ia32
-#      UEFI, legacy BIOS), and, alongside, the power-loss test (every
-#      write of each command cut off, nix/power-loss.sh; its own job, so
-#      that it neither delays nor blocks the others), the command line's
-#      end-to-end tests on Linux, macOS and Windows runners
+#      UEFI, legacy BIOS), and, alongside: the power-loss test
+#      (nix/power-loss.sh), the command line's end-to-end tests on Linux,
+#      macOS (universal binary + Nix package/devShell), Windows and Flatpak
 #      (.github/workflows/e2e.yml), a minute of fuzzing per parser
-#      (.github/workflows/fuzz.yml, longer nightly) and the combined
-#      coverage report (unit tests, oracles, power loss and the CLI's
-#      end-to-end tests on Linux, ci/coverage-combined.sh; informational,
-#      heavy)
-#   6. real images (.github/workflows/real-images.yml): every one on the
-#      default branch and for release tags; elsewhere only those a commit
-#      message tag asks for ("[real-image: ...]", ci/real-image/plan.sh)
-#   7. release dry run (.github/workflows/package.yml): every release
-#      asset built and tested on Linux, macOS and Windows, then a draft
-#      release created, checked and deleted, when what it packages changed;
-#      none for pull requests. It starts once 80% of the real images in
-#      scope passed (ci/real-image/gate.sh), not once the slowest ended. Releases themselves are published by cd.yml,
-#      for SemVer tags only, which runs this workflow first.
+#      (.github/workflows/fuzz.yml, longer nightly), and the combined
+#      coverage report (ci/coverage-combined.sh; informational)
+#   6. real images (.github/workflows/real-images.yml): every image on
+#      ready pull requests and default-branch runs; on draft PRs only those
+#      a commit message tag asks for ("[real-image: ...]", ci/real-image/plan.sh)
+#   7. CI summary gate: single required status check for branch protection;
+#      records pass-tree-<sha> once the full pipeline passed.
 #
-# Every test (each step of the checks job, each boot test, each end-to-end,
-# fuzzing, real-image and packaging job) runs only if its inputs changed since
-# it last passed (ci/plan.sh: the Nix store paths and Git trees it depends
-# on; .github/actions/passed records a pass), and the heavy ones (more than
-# ~10 minutes: the power-loss test, the combined coverage, the longest boot
-# test, real images, the macOS Nix build, long fuzzing) only on the default
-# branch and for tags.
-# The job summaries list what ran and why. A manual run can force units:
+# Every test unit runs only if its inputs changed since it last passed
+# (ci/plan.sh: Nix store paths and Git trees it depends on;
+# .github/actions/passed records a pass). A manual run can force units:
 # "all", or names (e.g. "power-loss vm-bios-nixos-window").
 on:
-  push:
-    # Branches only: a tag runs this workflow through cd.yml.
-    branches: ['**']
-    paths-ignore: ['**.md', 'docs/**']
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
   workflow_dispatch:
     inputs:
       run:
-        description: 'Tests to run even if they passed with the same inputs (heavy ones included): "all", or names (see ci/plan.sh)'
-        type: string
-        default: ''
-  # From cd.yml, for a release tag.
-  workflow_call:
-    inputs:
-      run:
+        description: 'Tests to run even if they passed with the same inputs: "all", or names (see ci/plan.sh)'
         type: string
         default: ''
 
 permissions:
   contents: read
-  # ci/plan.sh lists the cache entries recording passed tests.
+  # ci/plan.sh and gate list cache entries and pass-record artifacts.
   actions: read
 
 concurrency:
   group: ci-${{ github.ref }}
-  # Never cancel a run of the default branch or of a tag (a release).
-  cancel-in-progress: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) && !startsWith(github.ref, 'refs/tags/') }}
+  # Cancel superseded PR runs; never cancel a run on the default branch.
+  cancel-in-progress: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
 
 jobs:
-  checks:
-    name: format, lint, build, unit tests
+  gate:
+    name: check if already tested
     runs-on: ubuntu-latest
     outputs:
-      # The boot tests to run (JSON array), whether each unit runs and
-      # every unit's key.
+      run: ${{ steps.check.outputs.run }}
+      full: ${{ steps.check.outputs.full }}
+    steps:
+      - name: Check tree pass record
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft || false }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = pull_request ] && [ "$DRAFT" = true ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "full=false" >> "$GITHUB_OUTPUT"
+            echo "Draft PR: running fast checks only (full suite runs when marked ready for review)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "full=true" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" != push ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq .commit.tree.sha)
+          at=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=pass-tree-$tree&per_page=10" --jq '[.artifacts[]
+            | select((.expired | not) and .workflow_run.head_repository_id == .workflow_run.repository_id)
+            | .created_at] | first // empty' 2>/dev/null) || at=""
+          if [ -n "$at" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Tree \`${tree:0:12}\` already passed full CI (recorded ${at%%T*}); skipping." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "Tree \`${tree:0:12}\` has no full CI pass record; running CI." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+  checks:
+    name: format, lint, build, unit tests
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      # The boot tests to run (JSON array), whether each unit runs, every
+      # unit's key, and the checked-out Git tree SHA.
       vm: ${{ steps.plan.outputs.vm }}
       run: ${{ steps.plan.outputs.run }}
       keys: ${{ steps.plan.outputs.keys }}
+      tree: ${{ steps.tree.outputs.tree }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tree SHA
+        id: tree
+        run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           extra_nix_config: |
@@ -84,19 +118,18 @@ jobs:
             extra-substituters = https://gfauredev.cachix.org
             extra-trusted-public-keys = gfauredev.cachix.org-1:mGOZ5I0bDVatgwLhbuTasIiWpVjgCyMFjfIZEPjmQfM=
       # Before anything long: every path checks out on Windows and macOS,
-      # and a release tag names Cargo.toml's version.
+      # and Cargo.toml holds a valid SemVer version.
       - name: Portable paths
         run: ci/portable-paths.sh
       - name: Version
-        env:
-          TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
-        run: ci/version.sh check "$TAG"
+        run: ci/version.sh check ""
       # What changed since each test last passed.
       - name: Plan
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          HEAVY: ${{ needs.gate.outputs.full == 'true' && '1' || '0' }}
           FORCE: ${{ inputs.run }}
           CHECKS: format lint build reproducibility unit-tests coverage oracles power-loss coverage-combined
           VM: vm-payload vm-hidpi-payload vm-aa64-payload vm-ia32-payload vm-nixos-direct vm-nixos-window vm-nixos-ramdisk vm-sb-payload vm-sb-unsigned vm-sb-not-enrolled vm-mbr-payload vm-mbr-nixos-window vm-bios-payload vm-bios-floppy-payload vm-bios-mbr-payload vm-bios-nixos-window vm-windows-answer vm-bios-windows-answer vm-fat32-nixos-window vm-bios-fat32-mbr-payload vm-fat32-windows-answer vm-img-payload vm-bios-img-payload vm-efi-payload vm-ignore vm-nondestructive vm-bios-nondestructive vm-persistence vm-bios-persistence
@@ -230,8 +263,7 @@ jobs:
         if: always()
         run: ci/report-vm.sh
 
-  # Heavy (default branch and tags): alongside the boot tests rather than
-  # before them.
+  # Heavy: alongside the boot tests rather than before them.
   power-loss:
     name: power loss
     needs: checks
@@ -293,10 +325,11 @@ jobs:
 
   e2e:
     name: CLI end-to-end
-    needs: checks
+    needs: [gate, checks]
     uses: ./.github/workflows/e2e.yml
     with:
       force: ${{ inputs.run || '' }}
+      heavy: ${{ needs.gate.outputs.full == 'true' && '1' || '0' }}
 
   fuzz:
     name: fuzz
@@ -308,51 +341,50 @@ jobs:
 
   real-images:
     name: real images
-    needs: [checks, vm]
-    # Also when no boot test had to run.
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') }}
+    needs: [gate, checks, vm]
+    # Also when no boot test had to run (vm skipped), but never when checks was skipped or failed.
+    if: ${{ needs.gate.outputs.run == 'true' && needs.checks.result == 'success' && !cancelled() && !contains(needs.*.result, 'failure') }}
     uses: ./.github/workflows/real-images.yml
     with:
-      # Every image on the default branch and for tags; elsewhere, those a
-      # commit message tag names.
-      scope: ${{ (github.event_name != 'pull_request' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/'))) && 'all' || 'tagged' }}
+      scope: ${{ needs.gate.outputs.full == 'true' && 'all' || 'tagged' }}
       force: ${{ inputs.run || '' }}
 
-  # Passes once 80% of the real images in scope passed (some take hours),
-  # fails once that is out of reach: what the release dry run waits for.
-  # Where the dry run does not run, neither does this.
-  real-images-80:
-    name: real images (80% passed)
-    needs: [checks, vm]
-    if: ${{ github.event_name != 'pull_request' && github.ref_type != 'tag' && !cancelled() && !contains(needs.*.result, 'failure') }}
+  # Single required status check for branch protection; records the Git tree
+  # pass artifact so merging into main skips CI immediately.
+  ci:
+    name: CI
+    needs: [gate, checks, vm, power-loss, coverage-combined, e2e, fuzz, real-images]
+    if: ${{ always() && needs.gate.outputs.run != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 360
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-        with:
-          extra_nix_config: |
-            extra-substituters = https://gfauredev.cachix.org
-            extra-trusted-public-keys = gfauredev.cachix.org-1:mGOZ5I0bDVatgwLhbuTasIiWpVjgCyMFjfIZEPjmQfM=
-      - name: Wait for 80% of the real images
+      - name: Check results
         env:
-          GH_TOKEN: ${{ github.token }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          MSG: ${{ github.event.head_commit.message }}
-          # As the real-image workflow decides (its scope and planner).
-          SCOPE: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 'all' || 'tagged' }}
-          HEAVY: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && '' || '1' }}
-        run: ci/real-image/gate.sh "$SCOPE"
-
-  package:
-    name: release dry run
-    needs: [checks, vm, power-loss, e2e, real-images-80]
-    # Not for pull requests (it creates a draft release), nor for tags
-    # (cd.yml makes the real release).
-    if: ${{ github.event_name != 'pull_request' && github.ref_type != 'tag' && !cancelled() && !contains(needs.*.result, 'failure') }}
-    permissions:
-      contents: write
-      actions: read
-    uses: ./.github/workflows/package.yml
-    with:
-      force: ${{ inputs.run || '' }}
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          set -euo pipefail
+          echo "$RESULTS"
+          if jq -e 'any(.[]; . == "failure" or . == "cancelled")' <<<"$RESULTS" >/dev/null; then
+            echo "::error title=CI::one or more jobs failed or were cancelled"
+            exit 1
+          fi
+      - name: Prepare tree pass marker
+        if: >-
+          needs.gate.outputs.full == 'true' &&
+          needs.checks.outputs.tree != '' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          TREE: ${{ needs.checks.outputs.tree }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/passed"
+          echo "$TREE" > "$RUNNER_TEMP/passed/tree"
+      - name: Record tree pass
+        if: >-
+          needs.gate.outputs.full == 'true' &&
+          needs.checks.outputs.tree != '' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-tree-${{ needs.checks.outputs.tree }}
+          path: ${{ runner.temp }}/passed/tree
+          retention-days: 90
+          overwrite: true

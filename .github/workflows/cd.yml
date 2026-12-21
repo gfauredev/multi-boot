@@ -1,56 +1,244 @@
-# Continuous delivery: a release for every pushed SemVer tag vX.Y.Z
-# (vX.Y.Z-PRE: a pre-release) naming Cargo.toml's version (set it with
-# `ci/version.sh set X.Y.Z`, commit, then
-# `git tag vX.Y.Z && git push origin vX.Y.Z`):
-#   1. the whole ci workflow, for the tag: what already passed with the same
-#      inputs (on the default branch, typically) is skipped, and every real
-#      ISO and heavy test runs if it has not;
-#   2. the release (package.yml): every asset built and tested on Linux,
-#      macOS and Windows, then published as an immutable release;
-#   3. old releases deleted (ci/release-prune.sh: the newest of each of the
-#      last 8 major versions, of the last 4 minor versions, and the last 2
-#      releases are kept), and the Nix build (every package and the
-#      development shell, of x86_64-linux and of macOS on Apple silicon)
-#      pushed to the gfauredev Cachix cache (secret CACHIX_AUTH_TOKEN).
-# Nothing else triggers it; branches get a dry run of step 2 from ci.yml.
+# Continuous delivery: builds and publishes a release for every pushed
+# SemVer tag vX.Y.Z (vX.Y.Z-PRE: a pre-release) on the default branch
+# naming Cargo.toml's version:
+#   1. bump version in a PR (`ci/version.sh bump minor` or `set X.Y.Z`) and
+#      merge into main once CI passes;
+#   2. tag main and push (`git tag vX.Y.Z && git push origin vX.Y.Z`).
+#
+# No test suite runs here (everything was already verified in the PR before
+# merging into main); this workflow only validates the tag (SemVer matching
+# Cargo.toml, commit on main, not already released), builds the release
+# assets, publishes an immutable GitHub release, prunes old releases, and
+# pushes the Linux and macOS Nix builds to gfauredev.cachix.org.
+#
+# Release assets:
+# - Linux: static binary and Flatpak bundle;
+# - Windows: multiboot.exe (x86_64, cross-built with Nix);
+# - macOS: universal binary (Apple silicon and Intel);
+# - Secure Boot bundle when MB_SB_KEY and MB_SB_CERT secrets are set;
+# - SHA256SUMS.
 on:
   push:
     tags: ['v[0-9]*']
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: cd-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  ci:
-    name: ci
-    # contents: write for ci.yml's release dry run, which never runs for a
-    # tag but whose permissions are checked anyway.
-    permissions:
-      contents: write
-      actions: read
-    uses: ./.github/workflows/ci.yml
+  linux:
+    name: build Linux, Windows and Flatpak assets
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Validate tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          # Valid SemVer matching Cargo.toml.
+          ci/version.sh check "$GITHUB_REF_NAME"
+          # Tag must point to a commit already merged into the default branch.
+          git fetch --no-tags origin "$DEFAULT_BRANCH"
+          if ! git merge-base --is-ancestor HEAD FETCH_HEAD; then
+            echo "::error title=release::tag $GITHUB_REF_NAME is not on $DEFAULT_BRANCH: merge a PR into $DEFAULT_BRANCH before tagging"
+            exit 1
+          fi
+          # Immutable releases: fail fast before building if already published.
+          if state=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" --jq 'if .draft then "draft" else "published" end' 2>/dev/null) &&
+            [ "$state" = published ]; then
+            echo "::error title=release::$GITHUB_REF_NAME is already released; releases are immutable: release a new version (ci/version.sh bump patch)"
+            exit 1
+          fi
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: |
+            extra-substituters = https://gfauredev.cachix.org
+            extra-trusted-public-keys = gfauredev.cachix.org-1:mGOZ5I0bDVatgwLhbuTasIiWpVjgCyMFjfIZEPjmQfM=
+      - name: Build (Nix)
+        id: build
+        run: |
+          set -euo pipefail
+          mkdir -p packaging/flatpak/dist/bin assets payloads
+          cli=$(nix build --no-link --print-out-paths .#cli-static)
+          install -m755 "$cli/bin/multiboot" packaging/flatpak/dist/bin/multiboot
+          version=$(packaging/flatpak/dist/bin/multiboot --version | cut -d' ' -f2)
+          [ "$version" = "$(ci/version.sh)" ] || { echo "::error::the binary says $version, Cargo.toml $(ci/version.sh)"; exit 1; }
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME, binary version $version"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          install -m755 "$cli/bin/multiboot" "assets/multiboot-$version-x86_64-linux"
+          win=$(nix build --no-link --print-out-paths .#cli-windows)
+          install -m644 "$win/bin/multiboot.exe" "assets/multiboot-$version-x86_64-windows.exe"
+          # Embedded EFI/BIOS/Windows payloads for the macOS build.
+          cp -r "$(nix build --no-link --print-out-paths .#efiAll)"/. payloads/
+          chmod -R u+w payloads
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: payloads
+          path: payloads
+      - name: Sign the Secure Boot bundle
+        env:
+          MB_SB_KEY: ${{ secrets.MB_SB_KEY }}
+          MB_SB_CERT: ${{ secrets.MB_SB_CERT }}
+        run: |
+          set -euo pipefail
+          if [ -z "$MB_SB_KEY" ] || [ -z "$MB_SB_CERT" ]; then
+            echo "::notice title=Secure Boot::no MB_SB_KEY/MB_SB_CERT secrets: release without a Secure Boot bundle"
+            exit 0
+          fi
+          keys=$(mktemp -d)
+          trap 'rm -rf "$keys"' EXIT
+          chmod 700 "$keys"
+          (
+            umask 077
+            printf '%s\n' "$MB_SB_KEY" > "$keys/key.pem"
+            printf '%s\n' "$MB_SB_CERT" > "$keys/cert.pem"
+          )
+          nix run .#sign-bundle -- "$keys/key.pem" "$keys/cert.pem" packaging/flatpak/dist/share/multiboot/secure-boot
+          (cd packaging/flatpak/dist/share/multiboot && zip -qr "$GITHUB_WORKSPACE/assets/multiboot-$VERSION-secure-boot.zip" secure-boot)
+      - name: Build the Flatpak
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -yq flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          cd packaging/flatpak
+          flatpak-builder --user --install-deps-from=flathub --force-clean --repo=repo build io.github.gfauredev.multiboot.yml
+          flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+            repo "$GITHUB_WORKSPACE/assets/multiboot-$VERSION-x86_64.flatpak" io.github.gfauredev.multiboot
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: assets-linux
+          path: assets
 
-  release:
-    name: release
-    needs: ci
+  macos:
+    name: build macOS universal binary
+    needs: linux
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.linux.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: payloads
+          path: payloads
+      - name: Build (universal binary)
+        run: |
+          set -euxo pipefail
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          export MB_EFI_DIR=$PWD/payloads
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked -p mb-cli --target "$t"
+          done
+          mkdir -p assets
+          lipo -create -output "assets/multiboot-$VERSION-macos" \
+            target/aarch64-apple-darwin/release/multiboot target/x86_64-apple-darwin/release/multiboot
+          lipo -info "assets/multiboot-$VERSION-macos"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: assets-macos
+          path: assets
+
+  publish:
+    name: publish release
+    needs: [linux, macos]
+    runs-on: ubuntu-latest
     permissions:
       contents: write
-      actions: read
-    uses: ./.github/workflows/package.yml
-    with:
-      publish: true
-    secrets:
-      MB_SB_KEY: ${{ secrets.MB_SB_KEY }}
-      MB_SB_CERT: ${{ secrets.MB_SB_CERT }}
+    env:
+      VERSION: ${{ needs.linux.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: assets-*
+          path: assets
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cd assets
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS SHA256SUMS
+          cat SHA256SUMS
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=$GITHUB_REPOSITORY
+          sha=$(echo "$GITHUB_SHA" | cut -c1-8)
+          tag="v$VERSION"
+          prerelease=false
+          case $VERSION in *-*) prerelease=true ;; esac
+          # Immutable releases: a published version is final.
+          if state=$(gh api "repos/$repo/releases/tags/$tag" --jq 'if .draft then "draft" else "published" end' 2>/dev/null) &&
+            [ "$state" = published ]; then
+            echo "::error title=release::$tag is already released; releases are immutable: release a new version (ci/version.sh bump patch)"
+            exit 1
+          fi
+          # Drafts of this tag left by a failed run.
+          gh api "repos/$repo/releases?per_page=100" --jq ".[] | select(.draft and .tag_name == \"$tag\") | .id" |
+            while read -r old; do gh api -X DELETE "repos/$repo/releases/$old"; done
+          notes="multiboot $VERSION, commit $sha.
+
+          - Linux: \`multiboot-$VERSION-x86_64-linux\` (static), or the Flatpak: \`flatpak install --user multiboot-$VERSION-x86_64.flatpak\`, then \`flatpak run io.github.gfauredev.multiboot --help\`.
+          - Windows: \`multiboot-$VERSION-x86_64-windows.exe\`, from an administrator terminal; disks are \`\\\\.\\PhysicalDriveN\` (\`Get-Disk\`).
+          - macOS (Apple silicon and Intel): \`multiboot-$VERSION-macos\`, with \`sudo\`; disks are \`/dev/diskN\` (\`diskutil list\`). Downloaded with a browser, first run \`xattr -d com.apple.quarantine multiboot-$VERSION-macos\`.
+          - Check downloads with \`sha256sum -c SHA256SUMS --ignore-missing\`.
+
+          See the README for usage and Secure Boot."
+          id=""
+          published=0
+          cleanup() {
+            if [ -n "$id" ] && [ "$published" = 0 ]; then
+              gh api -X DELETE "repos/$repo/releases/$id" || true
+            fi
+          }
+          trap cleanup EXIT
+          # A draft first, published once every asset is there: failed
+          # uploads never leave a partial release, and an immutable release
+          # is complete when it locks.
+          id=$(gh api "repos/$repo/releases" -X POST \
+            -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" -f name="multiboot $VERSION" \
+            -f body="$notes" -F generate_release_notes=true -F draft=true -F prerelease="$prerelease" \
+            -f make_latest="$([ "$prerelease" = true ] && echo false || echo legacy)" --jq .id)
+          upload=$(gh api "repos/$repo/releases/$id" --jq .upload_url | sed 's/{.*//')
+          for f in assets/*; do
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | \
+              curl -fsS -K - -X POST -H "Content-Type: application/octet-stream" \
+                --data-binary @"$f" "$upload?name=$(basename "$f")" > /dev/null
+          done
+          # Every asset, with its size and digest, before anything locks.
+          gh api "repos/$repo/releases/$id/assets?per_page=100" --jq '.[] | "\(.name) \(.size) \(.digest // "")"' | sort | tee uploaded.txt
+          [ "$(wc -l < uploaded.txt)" -eq "$(find assets -type f | wc -l)" ]
+          for f in assets/*; do
+            n=$(basename "$f")
+            grep -qx "$n $(stat -c %s "$f") \(sha256:$(sha256sum "$f" | cut -d' ' -f1)\)\?" uploaded.txt ||
+              { echo "::error::$n: uploaded size or digest differs"; exit 1; }
+          done
+          immutable=$(gh api -X PATCH "repos/$repo/releases/$id" -F draft=false --jq '.immutable // false')
+          published=1
+          echo "::notice title=released::$tag"
+          if [ "$immutable" != true ]; then
+            echo "::warning title=release not immutable::enable immutable releases (Settings, General, Releases) so that $tag and its assets cannot change"
+          fi
 
   prune:
     name: delete old releases
-    needs: release
+    needs: publish
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -59,13 +247,11 @@ jobs:
       - name: Prune
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          ci/release-prune.sh --self-test
-          ci/release-prune.sh | tee -a "$GITHUB_STEP_SUMMARY"
+        run: ci/release-prune.sh | tee -a "$GITHUB_STEP_SUMMARY"
 
   cachix:
     name: push the Nix build to Cachix
-    needs: release
+    needs: publish
     runs-on: ubuntu-latest
     steps:
       - name: Token
@@ -111,7 +297,7 @@ jobs:
 
   cachix-macos:
     name: push the macOS Nix build to Cachix
-    needs: release
+    needs: publish
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

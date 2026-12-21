@@ -1,18 +1,22 @@
-# End-to-end tests of the command line on Linux, macOS and Windows runners
+# End-to-end tests of the command line on Linux, macOS, Windows and Flatpak
 # (called by ci, in parallel with the boot tests): every command on image
 # files and on a real block device (a loop device, an attached raw image,
 # a VHD as \\.\PhysicalDriveN), with ci/e2e/cli.sh and ci/e2e/cli.ps1;
-# the host crates' unit tests on macOS and Windows; and the upgrade from
-# the latest release: installed with its binary, updated with this one,
-# then booted (ci/e2e/boot.sh). Also, on the default branch and for tags
-# (heavy: built from source), the Nix package and development shell for
-# macOS (Apple silicon), the package then tested on image files.
+# the host crates' unit tests on macOS and Windows; the macOS universal
+# binary (Apple silicon + Intel); the Flatpak bundle (with Secure Boot
+# test bundle); the upgrade from the latest release: installed with its
+# binary, updated with this one, then booted (ci/e2e/boot.sh); and (when
+# heavy=1) the Nix package and development shell for macOS (Apple silicon).
 # Each job runs only if its inputs changed since it last passed (ci/plan.sh).
 on:
   workflow_call:
     inputs:
       force:
         description: Units to run even if they passed (ci/plan.sh FORCE)
+        type: string
+        default: ''
+      heavy:
+        description: '1 to run heavy units (macos-nix), 0 to skip them (ci/plan.sh HEAVY)'
         type: string
         default: ''
 
@@ -39,20 +43,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          HEAVY: ${{ inputs.heavy }}
           FORCE: ${{ inputs.force }}
-        run: ci/plan.sh e2e-linux e2e-macos e2e-windows macos-nix
+        run: ci/plan.sh e2e-linux e2e-macos e2e-windows macos-nix flatpak
       - name: Build
         if: steps.plan.outputs.units != '[]'
         env:
           RUN_LINUX: ${{ fromJSON(steps.plan.outputs.run)['e2e-linux'] }}
           RUN_MACOS: ${{ fromJSON(steps.plan.outputs.run)['e2e-macos'] }}
           RUN_WINDOWS: ${{ fromJSON(steps.plan.outputs.run)['e2e-windows'] }}
+          RUN_FLATPAK: ${{ fromJSON(steps.plan.outputs.run)['flatpak'] }}
         run: |
           set -euo pipefail
           mkdir -p testdata
-          if [ "$RUN_LINUX" = true ] || [ "$RUN_WINDOWS" = true ]; then
+          if [ "$RUN_LINUX" = true ] || [ "$RUN_WINDOWS" = true ] || [ "$RUN_FLATPAK" = true ]; then
             mkdir -p bin
-            [ "$RUN_LINUX" != true ] || install -m755 "$(nix build --no-link --print-out-paths .#cli-static)/bin/multiboot" bin/multiboot
+            if [ "$RUN_LINUX" = true ] || [ "$RUN_FLATPAK" = true ]; then
+              install -m755 "$(nix build --no-link --print-out-paths .#cli-static)/bin/multiboot" bin/multiboot
+            fi
             [ "$RUN_WINDOWS" != true ] || install -m644 "$(nix build --no-link --print-out-paths .#cli-windows)/bin/multiboot.exe" bin/multiboot.exe
             chmod -R u+w bin
           fi
@@ -67,7 +75,7 @@ jobs:
           cp -r "$(nix build --no-link --print-out-paths .#sb-test-bundle)" testdata/secure-boot
           chmod -R u+w testdata
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: fromJSON(steps.plan.outputs.run)['e2e-linux'] || fromJSON(steps.plan.outputs.run)['e2e-windows']
+        if: fromJSON(steps.plan.outputs.run)['e2e-linux'] || fromJSON(steps.plan.outputs.run)['e2e-windows'] || fromJSON(steps.plan.outputs.run)['flatpak']
         with:
           name: e2e-bin
           path: bin
@@ -128,6 +136,11 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         if: steps.previous.outputs.tag
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+            extra-substituters = https://gfauredev.cachix.org
+            extra-trusted-public-keys = gfauredev.cachix.org-1:mGOZ5I0bDVatgwLhbuTasIiWpVjgCyMFjfIZEPjmQfM=
       - name: Upgrade from ${{ steps.previous.outputs.tag }}, then boot
         if: steps.previous.outputs.tag
         run: |
@@ -142,6 +155,55 @@ jobs:
       - uses: ./.github/actions/passed
         with:
           key: ${{ fromJSON(needs.build.outputs.keys)['e2e-linux'] }}
+
+  flatpak:
+    name: Flatpak
+    needs: build
+    if: fromJSON(needs.build.outputs.run)['flatpak']
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-bin
+          path: bin
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-testdata
+          path: testdata
+      - name: Build and test the Flatpak bundle
+        run: |
+          set -euo pipefail
+          mkdir -p packaging/flatpak/dist/bin packaging/flatpak/dist/share/multiboot
+          install -m755 bin/multiboot packaging/flatpak/dist/bin/multiboot
+          cp -r testdata/secure-boot packaging/flatpak/dist/share/multiboot/secure-boot
+          version=$(packaging/flatpak/dist/bin/multiboot --version | cut -d' ' -f2)
+          sudo apt-get update -q
+          sudo apt-get install -yq flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          (
+            cd packaging/flatpak
+            flatpak-builder --user --install-deps-from=flathub --force-clean --repo=repo build io.github.gfauredev.multiboot.yml
+            flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+              repo "$RUNNER_TEMP/multiboot.flatpak" io.github.gfauredev.multiboot
+          )
+          flatpak install --user -y --noninteractive "$RUNNER_TEMP/multiboot.flatpak"
+          run() { flatpak run io.github.gfauredev.multiboot "$@"; }
+          run --version | grep -x "multiboot $version" >/dev/null
+          img=$(mktemp -d "$HOME/mbtest.XXXX")/t.img
+          truncate -s 1G "$img"
+          run install "$img" --yes --seed 1
+          printf 'not an iso' > "$(dirname "$img")/note.txt"
+          run put "$img" "$(dirname "$img")/note.txt" /note.txt
+          run cat "$img" /note.txt | grep -x 'not an iso' >/dev/null
+          run check "$img"
+          run logs "$img" | grep '(host: put)' >/dev/null
+          run install "$img" --yes --seed 1 --secure-boot
+          run check "$img"
+          flatpak uninstall --user -y --noninteractive io.github.gfauredev.multiboot
+      - uses: ./.github/actions/passed
+        with:
+          key: ${{ fromJSON(needs.build.outputs.keys)['flatpak'] }}
 
   macos:
     name: macOS
@@ -158,16 +220,24 @@ jobs:
         with:
           name: e2e-testdata
           path: testdata
-      - name: Build
+      - name: Build (universal binary)
         run: |
+          set -euo pipefail
           rustup show active-toolchain || rustup toolchain install
-          MB_EFI_DIR=$PWD/payloads cargo build --release --locked -p mb-cli
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          export MB_EFI_DIR=$PWD/payloads
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked -p mb-cli --target "$t"
+          done
+          lipo -create -output target/multiboot-universal \
+            target/aarch64-apple-darwin/release/multiboot target/x86_64-apple-darwin/release/multiboot
+          lipo -info target/multiboot-universal
       - name: Unit tests
         run: cargo test --locked -p mb-cli -p mb-blockdev
       - name: Image files
-        run: ci/run.sh e2e-macos-file ci/e2e/cli.sh target/release/multiboot testdata file
+        run: ci/run.sh e2e-macos-file ci/e2e/cli.sh target/multiboot-universal testdata file
       - name: Disk (/dev/diskN)
-        run: ci/run.sh e2e-macos-device ci/e2e/cli.sh target/release/multiboot testdata device
+        run: ci/run.sh e2e-macos-device ci/e2e/cli.sh target/multiboot-universal testdata device
       - uses: ./.github/actions/passed
         with:
           key: ${{ fromJSON(needs.build.outputs.keys)['e2e-macos'] }}
