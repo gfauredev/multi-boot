@@ -43,24 +43,36 @@ jobs:
         run: ci/plan.sh e2e-linux e2e-macos e2e-windows macos-nix
       - name: Build
         if: steps.plan.outputs.units != '[]'
+        env:
+          RUN_LINUX: ${{ fromJSON(steps.plan.outputs.run)['e2e-linux'] }}
+          RUN_MACOS: ${{ fromJSON(steps.plan.outputs.run)['e2e-macos'] }}
+          RUN_WINDOWS: ${{ fromJSON(steps.plan.outputs.run)['e2e-windows'] }}
         run: |
           set -euo pipefail
-          mkdir -p bin payloads testdata
-          install -m755 "$(nix build --no-link --print-out-paths .#cli-static)/bin/multiboot" bin/multiboot
-          install -m644 "$(nix build --no-link --print-out-paths .#cli-windows)/bin/multiboot.exe" bin/multiboot.exe
-          cp -r "$(nix build --no-link --print-out-paths .#efiAll)"/. payloads/
+          mkdir -p testdata
+          if [ "$RUN_LINUX" = true ] || [ "$RUN_WINDOWS" = true ]; then
+            mkdir -p bin
+            [ "$RUN_LINUX" != true ] || install -m755 "$(nix build --no-link --print-out-paths .#cli-static)/bin/multiboot" bin/multiboot
+            [ "$RUN_WINDOWS" != true ] || install -m644 "$(nix build --no-link --print-out-paths .#cli-windows)/bin/multiboot.exe" bin/multiboot.exe
+            chmod -R u+w bin
+          fi
+          if [ "$RUN_MACOS" = true ]; then
+            mkdir -p payloads
+            cp -r "$(nix build --no-link --print-out-paths .#efiAll)"/. payloads/
+            chmod -R u+w payloads
+          fi
           cp "$(nix build --no-link --print-out-paths .#test-iso-payload)" testdata/test.iso
           cp "$(nix build --no-link --print-out-paths .#test-disk-payload)" testdata/test.img
           cp "$(nix build --no-link --print-out-paths .#payload)/BOOTX64.EFI" testdata/tool.efi
           cp -r "$(nix build --no-link --print-out-paths .#sb-test-bundle)" testdata/secure-boot
-          chmod -R u+w bin payloads testdata
+          chmod -R u+w testdata
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.plan.outputs.units != '[]'
+        if: fromJSON(steps.plan.outputs.run)['e2e-linux'] || fromJSON(steps.plan.outputs.run)['e2e-windows']
         with:
           name: e2e-bin
           path: bin
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.plan.outputs.units != '[]'
+        if: fromJSON(steps.plan.outputs.run)['e2e-macos']
         with:
           name: e2e-payloads
           path: payloads

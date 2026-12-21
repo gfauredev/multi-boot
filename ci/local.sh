@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs this repository's tests on your own machine: the same builds, boot
 # tests and real-image runs as CI (.github/workflows/), with results kept in
-# one directory. See docs/TESTING.md.
+# one directory.
 #
 # Usage: ci/local.sh COMMAND [ARGS]    (ci/local.sh help for the list)
 set -euo pipefail

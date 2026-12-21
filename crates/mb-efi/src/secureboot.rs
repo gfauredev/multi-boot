@@ -23,7 +23,7 @@ const SBAT_TEXT: &str = concat!(
     "sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md\n",
     "multiboot,1,multiboot,multiboot,",
     env!("CARGO_PKG_VERSION"),
-    ",https://github.com/gfauredev/multiboot\n"
+    ",https://github.com/gfauredev/multi-boot\n"
 );
 
 const fn sbat_bytes() -> [u8; SBAT_TEXT.len()] {

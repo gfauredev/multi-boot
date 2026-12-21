@@ -8,7 +8,7 @@
 # see ci/real-image/plan.sh). Either way, a job runs only if its inputs (the
 # image's current download URL, the test scripts, the tools) changed since it
 # last passed (ci/plan.sh). Also runs on demand, for any set of jobs (run
-# even if passed). The same jobs run locally with ci/local.sh (TESTING.md).
+# even if passed). The same jobs run locally with ci/local.sh.
 on:
   workflow_call:
     inputs:
@@ -36,7 +36,7 @@ jobs:
     name: choose the images
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.passed.outputs.matrix }}
+      ids: ${{ steps.passed.outputs.ids }}
       keys: ${{ steps.passed.outputs.keys }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -70,27 +70,27 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$MATRIX" = '[]' ]; then
-            echo "matrix=[]" >> "$GITHUB_OUTPUT"
+            echo "ids=[]" >> "$GITHUB_OUTPUT"
             echo "keys={}" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           mapfile -t units < <(jq -r '.[] | "real-" + .id' <<<"$MATRIX")
           GITHUB_OUTPUT=/dev/null ci/plan.sh "${units[@]}" | tee plan.json
           {
-            echo "matrix=$(jq -c --slurpfile p plan.json '[.[] | select($p[0]["real-" + .id].run)]' <<<"$MATRIX")"
+            echo "ids=$(jq -c --slurpfile p plan.json '[.[] | select($p[0]["real-" + .id].run) | .id]' <<<"$MATRIX")"
             echo "keys=$(jq -c 'map_values(.key)' plan.json)"
           } >> "$GITHUB_OUTPUT"
 
   image:
-    name: ${{ matrix.id }}
+    name: boot
     needs: plan
-    if: needs.plan.outputs.matrix != '[]'
+    if: needs.plan.outputs.ids != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 330
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+        id: ${{ fromJSON(needs.plan.outputs.ids) }}
     steps:
       - name: Enable KVM
         run: |
@@ -114,9 +114,11 @@ jobs:
       - name: ${{ matrix.id }}
         env:
           ID: ${{ matrix.id }}
-          IMAGE: ${{ matrix.image }}
-          EXP: ${{ matrix.experiment }}
-        run: WORK=/mnt/real-image ci/run.sh "real-$ID" ci/real-image/run.sh "$IMAGE" ${EXP:+"$EXP"}
+        run: |
+          set -euo pipefail
+          spec=$(ci/real-image/plan.sh "$ID" | jq -r '.[0] | "\(.image) \(.experiment)"')
+          read -r image exp <<<"$spec"
+          WORK=/mnt/real-image ci/run.sh "real-$ID" ci/real-image/run.sh "$image" ${exp:+"$exp"}
       - uses: ./.github/actions/passed
         with:
           key: ${{ fromJSON(needs.plan.outputs.keys)[format('real-{0}', matrix.id)] }}

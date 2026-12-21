@@ -60,8 +60,8 @@ recorded() {
   done
 }
 # This run's real-image jobs that ended otherwise than passing, by id
-# ("real images / ID", "ci / real images / ID" from cd.yml); the planner's
-# job is "real images / choose the images".
+# ("real images / boot (ID)", "ci / real images / boot (ID)" from cd.yml);
+# the planner's job is "real images / choose the images".
 ended_badly() {
   local page=1 n
   : >"$tmp/bad"
@@ -69,7 +69,8 @@ ended_badly() {
     gh api "$jobs_url?per_page=100&page=$page" >"$tmp/page.json" || return 1
     jq -r '.jobs[] | select(.status == "completed" and (.conclusion == "failure"
       or .conclusion == "cancelled" or .conclusion == "timed_out")) | .name
-      | select(test("(^|/ )real images / ")) | sub("^(.*/ )?real images / "; "")' "$tmp/page.json" >>"$tmp/bad"
+      | select(test("(^|/ )real images / ")) | sub("^(.*/ )?real images / "; "")
+      | if startswith("boot (") and endswith(")") then .[6:-1] else . end' "$tmp/page.json" >>"$tmp/bad"
     n=$(jq '.jobs | length' "$tmp/page.json")
     [ "$n" = 100 ] || break
     page=$((page + 1))

@@ -16,8 +16,8 @@
   <developer id="io.github.gfauredev">
     <name>gfauredev</name>
   </developer>
-  <url type="homepage">https://github.com/gfauredev/multiboot</url>
-  <url type="bugtracker">https://github.com/gfauredev/multiboot/issues</url>
+  <url type="homepage">https://github.com/gfauredev/multi-boot</url>
+  <url type="bugtracker">https://github.com/gfauredev/multi-boot/issues</url>
   <provides>
     <binary>multiboot</binary>
   </provides>

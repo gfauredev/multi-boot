@@ -39,7 +39,7 @@ default-members = [
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/gfauredev/multiboot"
+repository = "https://github.com/gfauredev/multi-boot"
 rust-version = "1.97"
 
 [workspace.dependencies]

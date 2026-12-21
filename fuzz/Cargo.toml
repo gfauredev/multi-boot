@@ -1,5 +1,5 @@
 # Fuzz targets for the parsers of untrusted input (cargo-fuzz, libFuzzer):
-# everything multiboot reads from a drive or an image. See TESTING.md.
+# everything multiboot reads from a drive or an image.
 #   cargo +nightly fuzz run iso -- -max_total_time=60
 [package]
 name = "mb-fuzz"

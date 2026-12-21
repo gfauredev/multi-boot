@@ -1,6 +1,6 @@
 # Real-image jobs, one per line: NAME (ci/real-image/images.sh) and EXPERIMENT
 # (ci/real-image/run.sh; "uefi" for the plain UEFI boot). CI runs them all on
-# the default branch and one picked at random elsewhere
+# the default branch and for tags, and tagged ones elsewhere
 # (.github/workflows/real-images.yml); ci/local.sh runs them on your machine.
 arch                 uefi
 ubuntu-server        uefi

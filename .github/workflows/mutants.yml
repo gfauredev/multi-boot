@@ -118,7 +118,7 @@ jobs:
           echo "shards=$(jq -c '[to_entries[] | select(.value.run) | .key | ltrimstr("mutants-shard-") | tonumber]' plan.json)" >> "$GITHUB_OUTPUT"
 
   all:
-    name: all mutants (shard ${{ matrix.shard }}/8)
+    name: all mutants
     needs: plan
     if: needs.plan.outputs.shards != '[]'
     runs-on: ubuntu-latest

@@ -16,7 +16,7 @@
 # Usage: ci/real-image/run.sh NAME [EXPERIMENT]   (needs nix, sudo, unless
 #        run as root, for the Windows disk check, and /dev/kvm: without it,
 #        QEMU emulates the CPU, many times slower, so raise LIMIT)
-# Environment (ci/local.sh sets these for local runs, see docs/TESTING.md):
+# Environment (ci/local.sh sets these for local runs):
 #   WORK         scratch directory (default /mnt/real-image)
 #   IMAGE_FILE     boot this image instead of downloading NAME's
 #   KIND         linux | bsd | tool | windows, for an IMAGE_FILE whose NAME
