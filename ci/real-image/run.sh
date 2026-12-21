@@ -270,7 +270,7 @@ memtest86plus*) pass_re='Memtest86\+|Testing: *[0-9.]+ ?[KMG]B|Test #[0-9]+ \[' 
 # assignment and importer dialogs.
 openbsd*)
   enter_until=0
-  pass_re='installation program|\(I\)nstall, \(U\)pgrade' ;;
+  pass_re='OpenBSD.*installation|installation program|\(I\)nstall, \(U\)pgrade' ;;
 opnsense*)
   enter_until=0
   nics=2
