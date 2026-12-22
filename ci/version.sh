@@ -38,7 +38,10 @@ meta_version() {
 
 set_version() {
   local new=$1 tmp
-  [[ $new =~ $semver_re ]] || { echo "not a SemVer version: $new" >&2; exit 2; }
+  [[ $new =~ $semver_re ]] || {
+    echo "not a SemVer version: $new" >&2
+    exit 2
+  }
   tmp=$(mktemp)
   awk -v new="$new" '/^\[workspace\.package\]/ {p = 1} /^\[/ && !/^\[workspace\.package\]/ {p = 0}
     p && /^version *=/ {print "version = \"" new "\""; next} {print}' "$toml" >"$tmp"
@@ -67,10 +70,19 @@ set_version() {
 check() {
   local v ok=1 l
   v=$(current)
-  [[ $v =~ $semver_re ]] || { echo "Cargo.toml: version $v is not SemVer" >&2; ok=0; }
+  [[ $v =~ $semver_re ]] || {
+    echo "Cargo.toml: version $v is not SemVer" >&2
+    ok=0
+  }
   l=$(lock_versions)
-  [ "$l" = "$v" ] || { echo "Cargo.lock: workspace version(s) $(echo "$l" | tr '\n' ' ')!= $v (run ci/version.sh set $v)" >&2; ok=0; }
-  [ "$(meta_version)" = "$v" ] || { echo "$(basename "$meta"): newest release $(meta_version) != $v (run ci/version.sh set $v)" >&2; ok=0; }
+  [ "$l" = "$v" ] || {
+    echo "Cargo.lock: workspace version(s) $(echo "$l" | tr '\n' ' ')!= $v (run ci/version.sh set $v)" >&2
+    ok=0
+  }
+  [ "$(meta_version)" = "$v" ] || {
+    echo "$(basename "$meta"): newest release $(meta_version) != $v (run ci/version.sh set $v)" >&2
+    ok=0
+  }
   if [ -n "${1:-}" ] && [ "$1" != "v$v" ]; then
     echo "tag $1 does not name version $v (Cargo.toml): set it with ci/version.sh set, commit, then tag v$v" >&2
     ok=0
@@ -89,7 +101,10 @@ bump() {
   minor) echo "$major.$((minor + 1)).0" ;;
   # A pre-release of X.Y.Z is followed by X.Y.Z itself.
   patch) if [ "$v" != "$core" ]; then echo "$core"; else echo "$major.$minor.$((patch + 1))"; fi ;;
-  *) echo "bump major|minor|patch" >&2; exit 2 ;;
+  *)
+    echo "bump major|minor|patch" >&2
+    exit 2
+    ;;
   esac
 }
 
@@ -98,5 +113,8 @@ case ${1:-} in
 set) set_version "${2:?usage: ci/version.sh set X.Y.Z}" ;;
 check) check "${2:-}" ;;
 bump) set_version "$(bump "${2:-}")" ;;
-*) sed -n '9,15p' "$0" >&2; exit 2 ;;
+*)
+  sed -n '9,15p' "$0" >&2
+  exit 2
+  ;;
 esac
