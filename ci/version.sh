@@ -12,11 +12,18 @@
 #   ci/version.sh check [TAG]     fail unless every copy agrees (and TAG, a
 #                                 SemVer tag such as v1.2.3, names it)
 #   ci/version.sh bump major|minor|patch
+#   ci/version.sh commit|cmt      commit the version files
+#   ci/version.sh tag             create annotated tag vX.Y.Z
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
-toml=$repo/Cargo.toml
-lock=$repo/Cargo.lock
-meta=$repo/packaging/flatpak/io.github.gfauredev.multiboot.metainfo.xml
+version_files=(
+  Cargo.toml
+  Cargo.lock
+  packaging/flatpak/io.github.gfauredev.multiboot.metainfo.xml
+)
+toml=$repo/${version_files[0]}
+lock=$repo/${version_files[1]}
+meta=$repo/${version_files[2]}
 # SemVer 2.0.0 without build metadata (tags must be unique per version).
 semver_re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
 
@@ -108,13 +115,39 @@ bump() {
   esac
 }
 
+commit_version() {
+  local v
+  v=$(current)
+  check
+  if git -C "$repo" diff --quiet HEAD -- "${version_files[@]}"; then
+    echo "nothing to commit: version files already match HEAD ($v)" >&2
+    exit 1
+  fi
+  git -C "$repo" commit --only -m "chore(release): v$v" -- "${version_files[@]}"
+}
+
+tag_version() {
+  local v tag
+  v=$(current)
+  check
+  if ! git -C "$repo" diff --quiet HEAD -- "${version_files[@]}"; then
+    echo "uncommitted changes in version files; run ci/version.sh commit first" >&2
+    exit 1
+  fi
+  tag="v$v"
+  git -C "$repo" tag -a "$tag" -m "$tag"
+  echo "tagged $tag at $(git -C "$repo" rev-parse --short HEAD)"
+}
+
 case ${1:-} in
 "") current ;;
 set) set_version "${2:?usage: ci/version.sh set X.Y.Z}" ;;
 check) check "${2:-}" ;;
 bump) set_version "$(bump "${2:-}")" ;;
+commit | cmt) commit_version ;;
+tag) tag_version ;;
 *)
-  sed -n '9,15p' "$0" >&2
+  sed -n '9,16p' "$0" >&2
   exit 2
   ;;
 esac
