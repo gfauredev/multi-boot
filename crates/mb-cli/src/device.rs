@@ -23,6 +23,9 @@ pub struct Target {
 
 /// Opens `path` (an image file or a whole disk) for the tool.
 pub fn open(path: &Path, write: bool, sector_size: u32) -> Result<Target> {
+    if write {
+        crate::output::writing();
+    }
     let (file, bs, size, is_block, guard) = match os::disk_path(path) {
         Some(disk) => {
             let d = os::open_disk(&disk, write)?;

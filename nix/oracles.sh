@@ -63,6 +63,19 @@ for spec in "1G:--mbr" "3G:--mbr --data-size=1G" "1G:--mbr --fs fat32" "1G:--mbr
   fsck_data "$args" part1.img
   check_esp "$args" part2.img
 done
+# A stick an ISO was written to: nothing of it is seen any more.
+rm -f disk.img; truncate -s 1G disk.img
+xorriso -as mkisofs -quiet -V OLDISO -o old.iso efi
+dd if=old.iso of=disk.img conv=notrunc status=none
+blkid -p disk.img | grep -q 'TYPE="iso9660"'
+multiboot install disk.img --yes --seed 7 --efi-dir efi --no-bios
+if blkid -p disk.img | tee blkid.log | grep -w iso9660; then echo "the old ISO is still seen" >&2; exit 1; fi
+grep -q 'PTTYPE="gpt"' blkid.log
+# A reader that stops (`| head`) does not stop a command that writes.
+rm -f disk.img; truncate -s 1G disk.img
+multiboot install disk.img --yes --seed 7 --efi-dir efi 2>&1 | sed '/^writing partition table/q'
+multiboot check disk.img
+multiboot check disk.img | head -c 1 > /dev/null || [ $? = 141 ]
 # File churn (add/put/rm in many sizes and directories, each one also
 # appending to the boot log), then fsck and the tool's own reading.
 for fs in exfat fat32; do

@@ -1,9 +1,28 @@
 //! `multiboot`: create and manage multiboot drives.
+
+// In place of the standard macros, which panic when the output is closed
+// (`multiboot … | head`): see `output`. Defined first, for every module.
+macro_rules! print {
+    ($($arg:tt)*) => { $crate::output::stdout(format_args!($($arg)*)) };
+}
+macro_rules! println {
+    () => { $crate::output::stdout(format_args!("\n")) };
+    ($($arg:tt)*) => { $crate::output::stdout(format_args!("{}\n", format_args!($($arg)*))) };
+}
+macro_rules! eprint {
+    ($($arg:tt)*) => { $crate::output::stderr(format_args!($($arg)*)) };
+}
+macro_rules! eprintln {
+    () => { $crate::output::stderr(format_args!("\n")) };
+    ($($arg:tt)*) => { $crate::output::stderr(format_args!("{}\n", format_args!($($arg)*))) };
+}
+
 mod biosboot;
 mod device;
 mod drive;
 mod esp;
 mod keep;
+mod output;
 mod persistence;
 
 use std::io::{BufRead, Read, Write};
@@ -477,21 +496,6 @@ fn now_secs() -> u64 {
 }
 
 fn main() {
-    // `multiboot list … | head -1`: a closed stdout ends the program
-    // quietly, as with other command-line tools, instead of a panic.
-    let default_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let msg = info
-            .payload()
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| info.payload().downcast_ref::<&str>().copied())
-            .unwrap_or("");
-        if msg.starts_with("failed printing to stdout") {
-            std::process::exit(141);
-        }
-        default_hook(info);
-    }));
     if let Err(e) = run(Cli::parse()) {
         eprintln!("error: {e:#}");
         std::process::exit(1);

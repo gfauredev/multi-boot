@@ -227,11 +227,14 @@ pub fn install(
 ) -> Result<()> {
     let bs = u64::from(dev.block_size());
     let mut rnd = Entropy(seed);
-    // Wipe stale signatures at the start of each partition first.
+    // Wipe stale signatures first: at the start of each partition, and
+    // before the first one, where an ISO written to the whole stick leaves
+    // its volume descriptor (32 KiB). Systems would go on seeing that ISO.
     let zero = vec![0u8; MIB as usize];
     for first in [l.data_first, l.esp_first] {
         dev.write_at(first * bs, &zero)?;
     }
+    dev.write_at(bs, &vec![0u8; ((l.data_first - 1) * bs) as usize])?;
     println!("writing partition table");
     if l.mbr {
         // A stale GPT would make tools (and firmware) prefer it: wipe both
