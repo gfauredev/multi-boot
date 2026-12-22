@@ -12,7 +12,9 @@
 #            an empty target disk (checked on the disk after Setup's first
 #            reboot). The test's answer file is the user answer file that
 #            multiboot merges; a FAT drive holds diagnostics and Setup logs.
-# Screenshots are taken periodically and OCR'd for the report.
+# Screenshots are taken periodically and OCR'd for the report. A run that
+# fails with the VM still up (frozen, too slow) also leaves what the VM and
+# the host were doing in vm-state.txt; host.txt describes the host.
 # Usage: ci/real-image/run.sh NAME [EXPERIMENT]   (needs nix, sudo, unless
 #        run as root, for the Windows disk check, and /dev/kvm: without it,
 #        QEMU emulates the CPU, many times slower, so raise LIMIT)
@@ -134,7 +136,8 @@ fetch() {
   # for. Any other failure: the fallback URL, if any, from the start (it may
   # hold another build).
   until curl -fL --connect-timeout 20 --speed-limit 1024 --speed-time 60 \
-    --retry 5 --retry-delay 10 --no-progress-meter -C - -o "$dl" "$from"; do
+    --retry 5 --retry-delay 10 --no-progress-meter -C - -o "$dl" \
+    -w 'from %{url_effective} (%{remote_ip}): %{size_download} bytes in %{time_total} s\n' "$from"; do
     rc=$?
     tries=$((tries + 1))
     if [[ $rc =~ ^(18|56|92)$ ]] && [ $tries -lt 5 ]; then
@@ -353,6 +356,47 @@ windows)
 esac
 
 mon() { printf '%s\n' "$*" | socat -t 1 - UNIX-CONNECT:mon.sock >/dev/null 2>&1 || true; }
+# A monitor command's output, without the echoed command line.
+mon_out() {
+  echo "--- $*"
+  printf '%s\n' "$*" | timeout 10 socat -t 2 - UNIX-CONNECT:mon.sock 2>&1 |
+    tr -d '\r' | grep -avE '^\(qemu\)|^QEMU .* monitor' || echo "(no answer)"
+}
+# As root, without ever asking for a password (local runs).
+root() { ${sudo:+sudo -n} "$@"; }
+host_info() {
+  echo "CPU: $(sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | head -n 1), $(nproc) online"
+  echo "kernel: $(uname -r)"
+  grep -H . /sys/module/kvm*/parameters/* 2>/dev/null | sed 's|^/sys/module/||'
+}
+# What the VM is doing, for failures that do not reproduce. Two samples:
+# what moves between them tells a halted guest (HLT=1, no exits) from a
+# spinning one (same RIPs, QEMU's CPU threads busy) and from one that works
+# but whose disks went idle.
+vm_state() {
+  local i t cpu
+  for i in 1 2; do
+    echo "=== sample $i at $(date -u +%T)"
+    mon_out info status
+    mon_out info registers -a
+    for ((cpu = 0; cpu < $(nproc); cpu++)); do mon_out info lapic "$cpu"; done
+    mon_out info blockstats
+    echo "--- QEMU threads: name, state, user and system ticks, waiting in"
+    for t in /proc/"$qpid"/task/*; do
+      # The name, in parentheses, can hold spaces.
+      echo "$(cat "$t/comm"): $(sed 's/.*) //' "$t/stat" | cut -d' ' -f1,12,13) $(root cat "$t/wchan")"
+    done
+    echo "--- KVM counters (nonzero)"
+    # shellcheck disable=SC2016 # expanded by sh
+    root sh -c 'cd /sys/kernel/debug/kvm/"$1"-* && grep -s . *' sh "$qpid" | grep -v ':0$'
+    [ "$i" = 2 ] || sleep 10
+  done
+  echo "=== host"
+  uptime
+  free -m
+  df -h "$work"
+  root dmesg | tail -n 60
+}
 n=0
 shot() { # take a screenshot, OCR it into ocr.txt
   n=$((n + 1))
@@ -383,6 +427,8 @@ vnc)
 *) echo "VIEW=$VIEW: use gtk or vnc" >&2; exit 2 ;;
 esac
 
+host_info >"$out/host.txt"
+head -n 2 "$out/host.txt"
 log "booting under QEMU/KVM${interactive:+ (interactive: the verdict comes when the VM stops)}"
 "${qemu[@]}" &
 qpid=$!
@@ -483,6 +529,10 @@ while kill -0 $qpid 2>/dev/null; do
 done
 elapsed=$((SECONDS - start))
 if kill -0 $qpid 2>/dev/null; then
+  if [ "$verdict" = FAIL ]; then
+    log "$reason: recording the VM's state"
+    vm_state >"$out/vm-state.txt" 2>&1 || true
+  fi
   # Let mb-logcopy.cmd make a last full pass (every 10th pass, ~2 s each).
   [ "$kind" != windows ] || sleep 30
   kill $qpid
@@ -501,6 +551,8 @@ if [ "$kind" = windows ]; then
   for f in $(mdir -b -i answer.img ::/ 2>/dev/null | grep -io 'found[0-9]*\.log'); do
     mtype -i answer.img "::$f" 2>/dev/null | tr -d '\r' >"$out/$f" || true
   done
+  # When (guest time) the guest last wrote each of them.
+  mdir -i answer.img ::/ >"$out/answer-files.txt" 2>&1 || true
   # The temporary answer file as Setup read it (the helper moves it once
   # Setup has read it; otherwise it is removed at the next boot).
   multiboot cat stick.img /multiboot/windows/autounattend.used.xml >"$out/autounattend-merged.xml" 2>&1 ||
@@ -559,6 +611,16 @@ fi
 {
   echo "=== SUMMARY: $name ($kind): $verdict: $reason"
   echo "iso: $url"
+  if [ -s "$out/vm-state.txt" ]; then
+    echo "--- VM when it failed (two samples; all of it in vm-state.txt):"
+    sed -n 's/^CPU: /host CPU: /p' "$out/host.txt"
+    awk '/^=== sample/ { s = $3 } /^CPU#/ { c = $1 }
+      /^[RE]IP=/ { print s, c, $1, $NF }
+      /^[a-z0-9-]+: idle_time_ns=/ { split($2, idle, "="); d = $1 }
+      /^Read:/ { reads = $3 }
+      /^Write:/ && d ~ /^(stick|target|answer):/ {
+        printf "%s %s idle for %d s, %d reads, %d writes\n", s, d, idle[2] / 1e9, reads, $3 }' "$out/vm-state.txt"
+  fi
   echo "--- multiboot boot log (persisted on the stick):"
   grep -aE 'firmware:|BIOS|booting|window|quirk|RAM disk|starting|shim|Windows|helper|attach|disk order|swapped|HKLM|WARN|ERROR' "$out/boot-log.txt" | cut -c1-160 | head -n 30 || true
   if [ -s "$out/setuperr.log" ] || [ -s "$out/setupact.log" ]; then
