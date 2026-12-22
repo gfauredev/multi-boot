@@ -26,8 +26,11 @@ set -euo pipefail
 MB=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 TD=$(cd "$2" && pwd)
 MODE=$3
+# Absolute, like MB and TD: the tests run in a scratch directory.
 OLD=${4:-}
+case $OLD in "" | /*) ;; *) OLD=$PWD/$OLD ;; esac
 OUT=${5:-}
+case $OUT in "" | /*) ;; *) OUT=$PWD/$OUT ;; esac
 SUDO=
 WORK=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/mb-e2e.XXXXXX")
 cleanup_cmds=()
