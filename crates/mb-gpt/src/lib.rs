@@ -25,6 +25,9 @@ pub use table::{Kind, Part, Table, WindowSpec};
 /// Name prefix identifying partition-window entries.
 pub const WINDOW_NAME_PREFIX: &str = "mb-window:";
 
+/// Length of an entry's name field, in UTF-16 units.
+const NAME_UNITS: usize = 36;
+
 /// GPT attribute bits.
 pub mod attr {
     pub const REQUIRED: u64 = 1 << 0;
@@ -131,7 +134,7 @@ impl Partition {
         b[32..40].copy_from_slice(&self.first_lba.to_le_bytes());
         b[40..48].copy_from_slice(&self.last_lba.to_le_bytes());
         b[48..56].copy_from_slice(&self.attributes.to_le_bytes());
-        for (i, u) in self.name.encode_utf16().take(36).enumerate() {
+        for (i, u) in self.name.encode_utf16().take(NAME_UNITS).enumerate() {
             b[56 + 2 * i..58 + 2 * i].copy_from_slice(&u.to_le_bytes());
         }
     }
@@ -273,20 +276,32 @@ impl Gpt {
                 "usable range overlaps the partition entry arrays",
             ));
         }
+        let backup_header = self.header_bytes(last, 1, backup_entries, crc);
+        let primary_header = self.header_bytes(1, last, 2, crc);
         dev.write_blocks(backup_entries, &entries)?;
-        dev.write_blocks(last, &self.header_bytes(last, 1, backup_entries, crc))?;
+        dev.write_blocks(last, &backup_header)?;
         dev.flush()?;
         dev.write_blocks(2, &entries)?;
-        dev.write_blocks(1, &self.header_bytes(1, last, 2, crc))?;
+        dev.write_blocks(1, &primary_header)?;
         if pmbr {
             dev.write_blocks(0, &protective_mbr(self.block_size, self.disk_blocks))?;
         }
         dev.flush()?;
-        // Read-back verification of both primary and backup copies.
-        let primary = read_copy(dev, 1)?;
-        let backup = read_copy(dev, last)?;
-        if primary != *self || backup != *self {
-            return Err(Error::Invalid("read-back verification failed"));
+        // Read-back verification of both copies, byte for byte: comparing
+        // parsed tables would refuse a good write when `self` holds what
+        // the disk does not keep (leftovers in an unused entry, a name
+        // longer than its field).
+        let mut entries_read = vec![0u8; entries.len()];
+        let mut header_read = vec![0u8; self.block_size as usize];
+        for (entries_lba, header_lba, header) in [
+            (2, 1, &primary_header),
+            (backup_entries, last, &backup_header),
+        ] {
+            dev.read_blocks(entries_lba, &mut entries_read)?;
+            dev.read_blocks(header_lba, &mut header_read)?;
+            if entries_read != entries || header_read != *header {
+                return Err(Error::Invalid("read-back verification failed"));
+            }
         }
         Ok(())
     }
@@ -336,7 +351,12 @@ impl Gpt {
         last_lba: u64,
     ) -> Result<usize> {
         let mut name = String::from(WINDOW_NAME_PREFIX);
-        name.extend(label.chars().take(36 - WINDOW_NAME_PREFIX.len()));
+        // The name field holds 36 UTF-16 units: whole characters only.
+        let mut units = WINDOW_NAME_PREFIX.len();
+        name.extend(label.chars().take_while(|c| {
+            units += c.len_utf16();
+            units <= NAME_UNITS
+        }));
         self.add(Partition {
             type_guid,
             unique_guid,
@@ -500,6 +520,103 @@ mod tests {
         assert_eq!(r.remove_windows(), 1);
         r.write(&mut dev, false).unwrap();
         assert_eq!(dev.data(), &before[..]);
+    }
+
+    /// Recomputes the CRCs of the copy whose header is at `lba`, after its
+    /// entry array (at `entries_lba`) was changed by `edit`.
+    fn edit_entries(dev: &mut RamDevice, lba: u64, entries_lba: u64, edit: impl Fn(&mut [u8])) {
+        let mut e = vec![0u8; (DEFAULT_ENTRIES * ENTRY_SIZE) as usize];
+        dev.read_blocks(entries_lba, &mut e).unwrap();
+        edit(&mut e);
+        dev.write_blocks(entries_lba, &e).unwrap();
+        let mut h = vec![0u8; 512];
+        dev.read_blocks(lba, &mut h).unwrap();
+        h[88..92].copy_from_slice(&crc32(&e).to_le_bytes());
+        h[16..20].fill(0);
+        let crc = crc32(&h[..HEADER_SIZE as usize]);
+        h[16..20].copy_from_slice(&crc.to_le_bytes());
+        dev.write_blocks(lba, &h).unwrap();
+    }
+
+    #[test]
+    fn leftovers_in_an_unused_entry() {
+        // Some tools delete a partition by clearing its type only.
+        let (mut dev, g) = sample();
+        for (lba, entries_lba) in [(1, 2), (65535, 65535 - 32)] {
+            edit_entries(&mut dev, lba, entries_lba, |e| {
+                e[128 + 32] = 9;
+                e[128 + 56] = b'x';
+            });
+        }
+        let (r, st) = Gpt::read(&mut dev).unwrap();
+        assert!(st.primary_ok && st.backup_ok);
+        assert!(!r.entries[1].is_used());
+        assert_ne!(r.entries[1], Partition::empty(), "leftovers read");
+        r.write(&mut dev, false).unwrap();
+        assert_eq!(Gpt::read(&mut dev).unwrap().0, g);
+    }
+
+    /// A disk that keeps the old content of one block, silently.
+    struct Stuck(RamDevice, u64);
+    impl BlockDevice for Stuck {
+        fn block_size(&self) -> u32 {
+            self.0.block_size()
+        }
+        fn num_blocks(&self) -> u64 {
+            self.0.num_blocks()
+        }
+        fn read_blocks(&mut self, lba: u64, buf: &mut [u8]) -> mb_blockdev::Result<()> {
+            self.0.read_blocks(lba, buf)
+        }
+        fn write_blocks(&mut self, lba: u64, buf: &[u8]) -> mb_blockdev::Result<()> {
+            let mut old = vec![0u8; 512];
+            self.0.read_blocks(self.1, &mut old)?;
+            self.0.write_blocks(lba, buf)?;
+            self.0.write_blocks(self.1, &old)
+        }
+        fn flush(&mut self) -> mb_blockdev::Result<()> {
+            self.0.flush()
+        }
+    }
+
+    #[test]
+    fn lost_writes_are_noticed() {
+        // Each header and entry array, in turn.
+        for lost in [1, 2, 65535 - 32, 65535] {
+            let (dev, mut g) = sample();
+            g.add_window("W", Guid::from_random([9; 16]), 4096, 8191)
+                .unwrap();
+            assert_eq!(
+                g.write(&mut Stuck(dev, lost), false),
+                Err(Error::Invalid("read-back verification failed")),
+                "block {lost}"
+            );
+        }
+    }
+
+    #[test]
+    fn window_names_fit_their_field() {
+        let (mut dev, g) = sample();
+        // 26 UTF-16 units are left after the prefix.
+        for (label, kept) in [
+            ("a".repeat(26), "a".repeat(26)),
+            ("a".repeat(27), "a".repeat(26)),
+            ("\u{1F4BF}".repeat(20), "\u{1F4BF}".repeat(13)),
+            // The last character would be cut in half.
+            (
+                alloc::format!("a{}", "\u{1F4BF}".repeat(13)),
+                alloc::format!("a{}", "\u{1F4BF}".repeat(12)),
+            ),
+        ] {
+            let mut w = g.clone();
+            w.add_window(&label, Guid::from_random([9; 16]), 4096, 8191)
+                .unwrap();
+            w.write(&mut dev, false).unwrap();
+            let (r, _) = Gpt::read(&mut dev).unwrap();
+            assert_eq!(r, w);
+            let name = &r.windows().next().unwrap().name;
+            assert_eq!(name.strip_prefix(WINDOW_NAME_PREFIX), Some(&kept[..]));
+        }
     }
 
     #[test]

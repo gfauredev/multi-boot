@@ -176,7 +176,11 @@ impl Mbr {
         let s = self.to_sector(dev.block_size());
         dev.write_blocks(0, &s)?;
         dev.flush()?;
-        if Mbr::read(dev)? != *self {
+        // Byte for byte: an unused entry is written as zeros, whatever
+        // leftovers `self` holds in it.
+        let mut read = vec![0u8; s.len()];
+        dev.read_blocks(0, &mut read)?;
+        if read != s {
             return Err(Error::Invalid("MBR read-back verification failed"));
         }
         Ok(())
@@ -337,6 +341,44 @@ mod tests {
         m.entries[1].first_lba = 3000; // overlaps the first
         assert!(!m.is_plausible(65536));
         assert!(Mbr::parse(&[0u8; 512]).is_none());
+    }
+
+    #[test]
+    fn leftovers_in_an_unused_entry() {
+        let mut dev = RamDevice::zeroed(512, 65536);
+        sample().write(&mut dev).unwrap();
+        let mut s = vec![0u8; 512];
+        dev.read_blocks(0, &mut s).unwrap();
+        s[446 + 2 * 16 + 8] = 5; // a start, without a type or a size
+        dev.write_blocks(0, &s).unwrap();
+        let m = Mbr::read(&mut dev).unwrap();
+        assert_ne!(m, sample());
+        m.write(&mut dev).unwrap();
+        assert_eq!(Mbr::read(&mut dev).unwrap(), sample());
+    }
+
+    #[test]
+    fn a_lost_write_is_noticed() {
+        struct ReadOnly(RamDevice);
+        impl BlockDevice for ReadOnly {
+            fn block_size(&self) -> u32 {
+                self.0.block_size()
+            }
+            fn num_blocks(&self) -> u64 {
+                self.0.num_blocks()
+            }
+            fn read_blocks(&mut self, lba: u64, buf: &mut [u8]) -> mb_blockdev::Result<()> {
+                self.0.read_blocks(lba, buf)
+            }
+            fn write_blocks(&mut self, _: u64, _: &[u8]) -> mb_blockdev::Result<()> {
+                Ok(())
+            }
+            fn flush(&mut self) -> mb_blockdev::Result<()> {
+                Ok(())
+            }
+        }
+        let mut dev = ReadOnly(RamDevice::zeroed(512, 65536));
+        assert!(sample().write(&mut dev).is_err());
     }
 
     #[test]
