@@ -15,6 +15,8 @@
 #   ci/version.sh bump major|minor|patch
 #   ci/version.sh commit|cmt      commit the version files
 #   ci/version.sh tag             create annotated tag vX.Y.Z
+# Commands chain, run in order, stopping at the first failure:
+#   ci/version.sh bump patch cmt tag
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 version_files=(
@@ -147,15 +149,59 @@ tag_version() {
   echo "tagged $tag at $(git -C "$repo" rev-parse --short HEAD)"
 }
 
-case ${1:-} in
-"") current ;;
-set) set_version "${2:?usage: ci/version.sh set X.Y.Z}" ;;
-check) check "${2:-}" ;;
-bump) set_version "$(bump "${2:-}")" ;;
-commit | cmt) commit_version ;;
-tag) tag_version ;;
-*)
-  sed -n '10,17p' "$0" >&2
+usage() {
+  [ $# = 0 ] || echo "$*" >&2
+  sed -n '/^# Usage:/,/^[^#]/{/^#/p}' "$0" >&2
   exit 2
-  ;;
-esac
+}
+
+[ -n "${1:-}" ] || {
+  current
+  exit
+}
+
+# Parse the whole chain first: a mistake late in it must not leave the
+# earlier commands done. Each step is a command and its argument.
+steps=()
+while [ $# -gt 0 ]; do
+  cmd=$1 arg=
+  shift
+  case $cmd in
+  set)
+    [[ ${1:-} =~ $semver_re ]] || usage "set: not a SemVer version: ${1:-(none)}"
+    arg=$1
+    shift
+    ;;
+  bump)
+    case ${1:-} in
+    major | minor | patch) arg=$1 ;;
+    *) usage "bump: not major, minor or patch: ${1:-(none)}" ;;
+    esac
+    shift
+    ;;
+  check)
+    # TAG is optional: a command name here is the next step.
+    case ${1-set} in
+    set | check | bump | commit | cmt | tag) ;;
+    *)
+      arg=$1
+      shift
+      ;;
+    esac
+    ;;
+  commit | cmt | tag) ;;
+  *) usage "unknown command: $cmd" ;;
+  esac
+  steps+=("$cmd" "$arg")
+done
+
+for ((i = 0; i < ${#steps[@]}; i += 2)); do
+  arg=${steps[i + 1]}
+  case ${steps[i]} in
+  set) set_version "$arg" ;;
+  check) check "$arg" ;;
+  bump) set_version "$(bump "$arg")" ;;
+  commit | cmt) commit_version ;;
+  tag) tag_version ;;
+  esac
+done

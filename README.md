@@ -193,8 +193,12 @@ ci/local.sh results       # what passed, what failed, where the logs are
 Bump the version in a pull request and merge it into `main` once CI passes:
 
 ```bash
-ci/version.sh bump minor     # or: ci/version.sh set 1.2.0; ci/version.sh check
+ci/version.sh bump minor     # or: ci/version.sh set 1.2.0 check
 ```
+
+Commands chain, stopping at the first failure: `ci/version.sh bump patch cmt tag`
+bumps, commits and tags. Push the tag only once its commit is on `main`: the
+release workflow refuses it otherwise.
 
 ## Reference
 
