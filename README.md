@@ -88,6 +88,11 @@ multiboot logs /dev/sdX # read last 3 sessions; -n 0 for all
 Configuration options to configure in the `/multiboot/config.json` file of the
 `MULTIBOOT` partition.
 
+- `default`: Path of the image selected first (e.g. `/isos/arch.iso`), instead of
+  the first one in alphabetical order. If it is missing, the menu waits for a
+  choice
+- `timeout`: Seconds before booting the selected image, `0` to boot at once;
+  unset, the menu waits for a choice
 - `text_height`: Text height in pixels (accepts 20, 24, 32 or multiples)
 
 ## Secure Boot

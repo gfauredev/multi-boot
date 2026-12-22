@@ -315,6 +315,14 @@ fn load_config<D: BlockDevice>(fs: &mut DataFs<D>) -> Config {
     let Ok(node) = fs.lookup(mb_config::CONFIG_PATH) else {
         return Config::default();
     };
+    if node.data_length > mb_config::MAX_CONFIG_BYTES {
+        log::warn!(
+            "ignoring {}: too large ({} bytes)",
+            mb_config::CONFIG_PATH,
+            node.data_length
+        );
+        return Config::default();
+    }
     match fs.read_to_vec(&node) {
         Ok(b) => Config::from_json(&b).unwrap_or_else(|e| {
             log::warn!("ignoring {}: {}", mb_config::CONFIG_PATH, e.0);

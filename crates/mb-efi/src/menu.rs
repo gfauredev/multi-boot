@@ -21,19 +21,6 @@ pub fn wait_key() {
     }
 }
 
-fn default_index(ctx: &Ctx) -> usize {
-    ctx.cfg
-        .default
-        .as_deref()
-        .and_then(|d| {
-            let d = d.trim_start_matches('/');
-            ctx.images
-                .iter()
-                .position(|e| e.found.path.trim_start_matches('/').eq_ignore_ascii_case(d))
-        })
-        .unwrap_or(0)
-}
-
 fn draw(ctx: &Ctx, sel: usize, countdown: Option<u32>) {
     crate::console::clear();
     println!("multiboot: select an image (Up/Down, Enter; Esc returns to the firmware)\n");
@@ -66,13 +53,23 @@ pub fn choose(ctx: &Ctx, allow_timeout: bool) -> Option<usize> {
         wait_key();
         return None;
     }
-    let mut sel = default_index(ctx);
-    let mut countdown = if allow_timeout { ctx.cfg.timeout } else { None };
+    let start = ctx
+        .cfg
+        .menu_start(ctx.images.iter().map(|e| e.found.path.as_str()));
+    let mut sel = start.selected;
+    let mut countdown = start.timeout.filter(|_| allow_timeout);
     if countdown == Some(0) {
         log::info!("booting {} (timeout 0)", ctx.images[sel].found.path);
         return Some(sel);
     }
     draw(ctx, sel, countdown);
+    if start.default_missing {
+        log::warn!(
+            "default image {} not found: choose an image",
+            ctx.cfg.default.as_deref().unwrap_or_default()
+        );
+        crate::journal::flush();
+    }
     let mut ticks = 0u32;
     loop {
         if let Some(k) = read_key() {

@@ -132,7 +132,7 @@ jobs:
           HEAVY: ${{ needs.gate.outputs.full == 'true' && '1' || '0' }}
           FORCE: ${{ inputs.run }}
           CHECKS: format lint build reproducibility unit-tests coverage oracles power-loss coverage-combined
-          VM: vm-payload vm-hidpi-payload vm-aa64-payload vm-ia32-payload vm-nixos-direct vm-nixos-window vm-nixos-ramdisk vm-sb-payload vm-sb-unsigned vm-sb-not-enrolled vm-mbr-payload vm-mbr-nixos-window vm-bios-payload vm-bios-floppy-payload vm-bios-mbr-payload vm-bios-nixos-window vm-windows-answer vm-bios-windows-answer vm-fat32-nixos-window vm-bios-fat32-mbr-payload vm-fat32-windows-answer vm-img-payload vm-bios-img-payload vm-efi-payload vm-ignore vm-nondestructive vm-bios-nondestructive vm-persistence vm-bios-persistence
+          VM: vm-payload vm-hidpi-payload vm-aa64-payload vm-ia32-payload vm-nixos-direct vm-nixos-window vm-nixos-ramdisk vm-sb-payload vm-sb-unsigned vm-sb-not-enrolled vm-mbr-payload vm-mbr-nixos-window vm-bios-payload vm-bios-floppy-payload vm-bios-mbr-payload vm-bios-nixos-window vm-windows-answer vm-bios-windows-answer vm-fat32-nixos-window vm-bios-fat32-mbr-payload vm-fat32-windows-answer vm-img-payload vm-bios-img-payload vm-efi-payload vm-ignore vm-default vm-bios-default vm-default-missing vm-bios-default-missing vm-nondestructive vm-bios-nondestructive vm-persistence vm-bios-persistence
         run: |
           set -euo pipefail
           read -ra units <<< "$CHECKS $VM"

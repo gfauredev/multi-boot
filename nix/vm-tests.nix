@@ -268,6 +268,24 @@ let
       grep -q -- "$want" $out/boot-log.txt || { echo "boot log lacks: $want"; exit 1; }
     done
   '';
+  defaultConfig = {
+    default = "/isos/test.iso";
+    timeout = 2;
+  };
+  defaultSetup = other: ''
+    cp ${other} first.iso
+    multiboot add disk.img first.iso --dest /a
+  '';
+  defaultChecks = ''
+    multiboot logs disk.img -n 0 | tee $out/boot-log.txt
+    grep 'timeout.* booting /isos/test.iso' $out/boot-log.txt > /dev/null
+    if grep 'booting /a/first.iso' $out/boot-log.txt; then exit 1; fi
+  '';
+  # Read some seconds after the warning (see the wait loop).
+  defaultMissingChecks = ''
+    multiboot logs disk.img -n 0 | tee $out/boot-log.txt
+    if grep 'booting ' $out/boot-log.txt; then echo "booted another image"; exit 1; fi
+  '';
   persistenceSetup = ''
     multiboot persistence disk.img /isos/test.iso --size 16M
     multiboot cat disk.img /multiboot/config.json | grep '"persistence": "/persistence/test.dat"' > /dev/null
@@ -385,6 +403,43 @@ in
     after = ''
       multiboot logs disk.img -n 0 | grep 'booting /isos/test.iso' > /dev/null
     '';
+  };
+
+  # The configured default is booted, not the first image (/a/first.iso).
+  vm-default = mkTest {
+    name = "default";
+    iso = isos.payload;
+    config = defaultConfig;
+    setup = defaultSetup isos.biosPayload;
+    expect = "MB-PAYLOAD-OK";
+    after = defaultChecks;
+  };
+  vm-bios-default = mkTest {
+    name = "bios-default";
+    iso = isos.biosPayload;
+    bios = true;
+    config = defaultConfig;
+    setup = defaultSetup isos.payload;
+    expect = "MB-BIOS-PAYLOAD-OK";
+    after = defaultChecks;
+  };
+
+  # A default that is not on the stick: the menu waits, whatever the
+  # timeout, instead of booting another image.
+  vm-default-missing = mkTest {
+    name = "default-missing";
+    iso = isos.payload;
+    config.default = "/isos/gone.iso";
+    expect = "default image /isos/gone.iso not found";
+    after = defaultMissingChecks;
+  };
+  vm-bios-default-missing = mkTest {
+    name = "bios-default-missing";
+    iso = isos.biosPayload;
+    bios = true;
+    config.default = "/isos/gone.iso";
+    expect = "default image /isos/gone.iso not found";
+    after = defaultMissingChecks;
   };
 
   # Persistence (casper family): the boot configuration on the virtual CD

@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 /// Path of the configuration file on the data partition.
 pub const CONFIG_PATH: &str = "/multiboot/config.json";
 pub const CONFIG_VERSION: u32 = 1;
+/// Larger files are not read: a damaged directory entry may claim any
+/// size, and the boot menus' memory is limited.
+pub const MAX_CONFIG_BYTES: u64 = 1 << 20;
 
 /// How the booted OS finds its medium after `ExitBootServices`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -96,7 +99,8 @@ pub struct ImageConfig {
 #[serde(default)]
 pub struct Config {
     pub version: u32,
-    /// Image selected initially (path on the data partition).
+    /// Image selected initially (path on the data partition; the first
+    /// image if unset).
     pub default: Option<String>,
     /// Seconds before booting the default; `None` waits, `0` boots at once.
     pub timeout: Option<u32>,
@@ -139,8 +143,26 @@ impl Default for Config {
     }
 }
 
+/// Where a boot menu starts, see [`Config::menu_start`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MenuStart {
+    /// Index of the image selected first.
+    pub selected: usize,
+    /// Seconds before booting it (`0`: at once); `None` waits for a key.
+    pub timeout: Option<u32>,
+    /// The configured default is not among the images.
+    pub default_missing: bool,
+}
+
 #[derive(Debug)]
 pub struct ParseError(pub String);
+
+/// Whether two paths on the data partition name the same file
+/// (case-insensitive ASCII match, leading `/` optional).
+fn same_path(a: &str, b: &str) -> bool {
+    a.trim_start_matches('/')
+        .eq_ignore_ascii_case(b.trim_start_matches('/'))
+}
 
 impl Config {
     pub fn from_json(bytes: &[u8]) -> Result<Self, ParseError> {
@@ -161,10 +183,24 @@ impl Config {
 
     /// Settings for an image path (case-insensitive ASCII match, leading `/` optional).
     pub fn image(&self, path: &str) -> Option<&ImageConfig> {
-        let norm = |p: &str| String::from(p.trim_start_matches('/'));
-        self.images
-            .iter()
-            .find(|i| norm(&i.path).eq_ignore_ascii_case(&norm(path)))
+        self.images.iter().find(|i| same_path(&i.path, path))
+    }
+
+    /// The image selected first and the countdown, for a menu listing the
+    /// images `paths`. A configured default that is not among them (renamed,
+    /// deleted) starts no countdown: the first image is another one, maybe
+    /// an unattended installer, which nobody asked to boot.
+    pub fn menu_start<'a>(&self, paths: impl IntoIterator<Item = &'a str>) -> MenuStart {
+        let found = self
+            .default
+            .as_deref()
+            .map(|d| paths.into_iter().position(|p| same_path(p, d)));
+        let default_missing = found == Some(None);
+        MenuStart {
+            selected: found.flatten().unwrap_or(0),
+            timeout: self.timeout.filter(|_| !default_missing),
+            default_missing,
+        }
     }
 }
 
@@ -179,6 +215,39 @@ mod tests {
             let json = serde_json::to_string(&h).unwrap();
             assert_eq!(json, alloc::format!("\"{}\"", h.name()));
         }
+    }
+
+    fn start(json: &str) -> (usize, Option<u32>, bool) {
+        let s = Config::from_json(json.as_bytes())
+            .unwrap()
+            .menu_start(["/isos/a.iso", "/isos/b.iso"]);
+        (s.selected, s.timeout, s.default_missing)
+    }
+
+    #[test]
+    fn menu_starts_on_the_default() {
+        // As the scan spells it, without the `/`, in another case.
+        for d in ["/isos/b.iso", "isos/b.iso", "/ISOS/B.iso"] {
+            let json = alloc::format!(r#"{{"default":"{d}","timeout":3}}"#);
+            assert_eq!(start(&json), (1, Some(3), false), "{d}");
+        }
+        assert_eq!(start(r#"{"default":"/isos/b.iso"}"#), (1, None, false));
+    }
+
+    #[test]
+    fn menu_waits_unless_told_otherwise() {
+        assert_eq!(start("{}"), (0, None, false));
+        assert_eq!(start(r#"{"timeout":0}"#), (0, Some(0), false));
+        // Never the countdown (or an immediate boot) of another image.
+        for t in [0, 3] {
+            let json = alloc::format!(r#"{{"default":"/isos/gone.iso","timeout":{t}}}"#);
+            assert_eq!(start(&json), (0, None, true));
+        }
+    }
+
+    #[test]
+    fn config_size_limit() {
+        assert_eq!(MAX_CONFIG_BYTES, 1024 * 1024);
     }
 
     #[test]

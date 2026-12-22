@@ -308,13 +308,11 @@ pub(crate) fn open_data(
     DataFs::open(slice).map_err(|e| format!("data partition: {e}"))
 }
 
-const MAX_CONFIG_BYTES: u64 = 1 << 20;
-
 fn load_config<D: BlockDevice>(fs: &mut DataFs<D>) -> Config {
     let Ok(node) = fs.lookup(mb_config::CONFIG_PATH) else {
         return Config::default();
     };
-    if node.data_length > MAX_CONFIG_BYTES {
+    if node.data_length > mb_config::MAX_CONFIG_BYTES {
         log::warn!(
             "ignoring {}: too large ({} bytes)",
             mb_config::CONFIG_PATH,
@@ -334,25 +332,21 @@ fn load_config<D: BlockDevice>(fs: &mut DataFs<D>) -> Config {
     }
 }
 
-/// Text menu: arrows and Enter; boots the default after the timeout.
+/// Text menu: arrows and Enter; boots the default after the timeout, if
+/// one is configured.
 fn choose(images: &[Image], cfg: &Config, auto: bool) -> Option<usize> {
     if images.is_empty() {
         log::warn!("no images found on the data partition");
         journal::flush();
         return None;
     }
-    let default = cfg
-        .default
-        .as_deref()
-        .map(|d| d.trim_start_matches('/'))
-        .and_then(|d| images.iter().position(|i| i.path.eq_ignore_ascii_case(d)))
-        .unwrap_or(0);
-    let mut timeout = if auto { cfg.timeout.unwrap_or(5) } else { 0 };
-    if auto && timeout == 0 {
-        log::info!("booting {} (timeout 0)", images[default].path);
-        return Some(default);
+    let start = cfg.menu_start(images.iter().map(|i| i.path.as_str()));
+    let mut sel = start.selected;
+    let mut countdown = start.timeout.filter(|_| auto);
+    if countdown == Some(0) {
+        log::info!("booting {} (timeout 0)", images[sel].path);
+        return Some(sel);
     }
-    let mut sel = default;
     let draw = |sel: usize| {
         println!();
         println!("multiboot (BIOS): choose an image");
@@ -367,11 +361,17 @@ fn choose(images: &[Image], cfg: &Config, auto: bool) -> Option<usize> {
         }
     };
     draw(sel);
+    if start.default_missing {
+        log::warn!(
+            "default image {} not found: choose an image",
+            cfg.default.as_deref().unwrap_or_default()
+        );
+        journal::flush();
+    }
     let mut ticks = 0u32;
-    let mut counting = timeout > 0;
     loop {
         if let Some((scan, ascii)) = bios::key() {
-            counting = false;
+            countdown = None;
             match (scan, ascii) {
                 (_, b'\r') => {
                     log::info!("selected {}", images[sel].path);
@@ -384,12 +384,13 @@ fn choose(images: &[Image], cfg: &Config, auto: bool) -> Option<usize> {
             draw(sel);
         }
         bios::sleep_us(100_000);
-        if counting {
+        if let Some(s) = countdown {
             ticks += 1;
             if ticks.is_multiple_of(10) {
-                timeout -= 1;
-                print!("\rbooting {} in {timeout} s ", images[sel].path);
-                if timeout == 0 {
+                let left = s.saturating_sub(1);
+                countdown = Some(left);
+                print!("\rbooting {} in {left} s ", images[sel].path);
+                if left == 0 {
                     println!();
                     log::info!("timeout: booting {}", images[sel].path);
                     return Some(sel);
