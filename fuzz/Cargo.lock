@@ -114,14 +114,14 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "mb-blockdev"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rustix",
 ]
 
 [[package]]
 name = "mb-config"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -129,21 +129,21 @@ dependencies = [
 
 [[package]]
 name = "mb-exfat"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "mb-blockdev",
 ]
 
 [[package]]
 name = "mb-fat"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "mb-blockdev",
 ]
 
 [[package]]
 name = "mb-fs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "mb-blockdev",
  "mb-exfat",
@@ -168,7 +168,7 @@ dependencies = [
 
 [[package]]
 name = "mb-gpt"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crc32fast",
  "mb-blockdev",
@@ -176,7 +176,7 @@ dependencies = [
 
 [[package]]
 name = "mb-image"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "log",
  "mb-blockdev",
@@ -189,14 +189,14 @@ dependencies = [
 
 [[package]]
 name = "mb-iso"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "mb-blockdev",
 ]
 
 [[package]]
 name = "mb-journal"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "mb-blockdev",
 ]

@@ -2,8 +2,9 @@
 # multiboot's version. Its single source is `version` under
 # [workspace.package] in Cargo.toml: every crate inherits it, Nix reads it
 # (nix/default.nix), the binaries embed it (CARGO_PKG_VERSION: --version,
-# boot log, SBAT). This script keeps the two files that copy it in step:
-# Cargo.lock (workspace packages) and the AppStream metainfo (newest
+# boot log, SBAT). This script keeps the files that copy it in step:
+# Cargo.lock (workspace packages), fuzz/Cargo.lock (the same packages, from
+# the fuzz crate's own workspace) and the AppStream metainfo (newest
 # <release>).
 #
 # Usage:
@@ -19,11 +20,12 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 version_files=(
   Cargo.toml
   Cargo.lock
+  fuzz/Cargo.lock
   packaging/flatpak/io.github.gfauredev.multiboot.metainfo.xml
 )
 toml=$repo/${version_files[0]}
-lock=$repo/${version_files[1]}
-meta=$repo/${version_files[2]}
+locks=("${version_files[@]:1:2}")
+meta=$repo/${version_files[3]}
 # SemVer 2.0.0 without build metadata (tags must be unique per version).
 semver_re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
 
@@ -32,11 +34,13 @@ current() {
     p && /^version *=/ {gsub(/[" ]/, "", $3); print $3; exit}' "$toml"
 }
 
-# Versions of the workspace packages in Cargo.lock (no `source` line).
+# Versions of the workspace packages in lock file $1 (no `source` line);
+# mb-fuzz, never released, has its own.
 lock_versions() {
   awk '/^\[\[package\]\]/ {if (v != "" && !s) print v; v = ""; s = 0; p = 1}
+    /^name = "mb-fuzz"$/ {s = 1}
     p && /^version = / {v = $3; gsub(/"/, "", v)} /^source = / {s = 1}
-    END {if (v != "" && !s) print v}' "$lock" | sort -u
+    END {if (v != "" && !s) print v}' "$1" | sort -u
 }
 
 meta_version() {
@@ -44,7 +48,7 @@ meta_version() {
 }
 
 set_version() {
-  local new=$1 tmp
+  local new=$1 tmp f
   [[ $new =~ $semver_re ]] || {
     echo "not a SemVer version: $new" >&2
     exit 2
@@ -54,15 +58,17 @@ set_version() {
     p && /^version *=/ {print "version = \"" new "\""; next} {print}' "$toml" >"$tmp"
   cat "$tmp" >"$toml"
   # Each [[package]] block is buffered until we know whether it has a source.
-  awk -v new="$new" '
-    function flush() { if (n) { for (i = 1; i <= n; i++) { l = b[i]
-          if (!s && l ~ /^version = /) l = "version = \"" new "\""; print l } } n = 0; s = 0 }
-    /^\[\[package\]\]/ {flush(); blk = 1}
-    /^\[/ && !/^\[\[package\]\]/ {flush(); blk = 0}
-    blk {b[++n] = $0; if ($0 ~ /^source = /) s = 1; next}
-    {print}
-    END {flush()}' "$lock" >"$tmp"
-  cat "$tmp" >"$lock"
+  for f in "${locks[@]}"; do
+    awk -v new="$new" '
+      function flush() { if (n) { for (i = 1; i <= n; i++) { l = b[i]
+            if (!s && l ~ /^version = /) l = "version = \"" new "\""; print l } } n = 0; s = 0 }
+      /^\[\[package\]\]/ {flush(); blk = 1}
+      /^\[/ && !/^\[\[package\]\]/ {flush(); blk = 0}
+      blk {b[++n] = $0; if ($0 ~ /^source = / || $0 == "name = \"mb-fuzz\"") s = 1; next}
+      {print}
+      END {flush()}' "$repo/$f" >"$tmp"
+    cat "$tmp" >"$repo/$f"
+  done
   if [ "$(meta_version)" != "$new" ]; then
     awk -v new="$new" -v date="$(date -u +%F)" '
       /<releases>/ {print; print "    <release version=\"" new "\" date=\"" date "\"/>"; done = 1; next}
@@ -71,21 +77,23 @@ set_version() {
     cat "$tmp" >"$meta"
   fi
   rm -f "$tmp"
-  echo "version $new: Cargo.toml, Cargo.lock, $(basename "$meta")"
+  echo "version $new: Cargo.toml, ${locks[*]}, $(basename "$meta")"
 }
 
 check() {
-  local v ok=1 l
+  local v ok=1 l f
   v=$(current)
   [[ $v =~ $semver_re ]] || {
     echo "Cargo.toml: version $v is not SemVer" >&2
     ok=0
   }
-  l=$(lock_versions)
-  [ "$l" = "$v" ] || {
-    echo "Cargo.lock: workspace version(s) $(echo "$l" | tr '\n' ' ')!= $v (run ci/version.sh set $v)" >&2
-    ok=0
-  }
+  for f in "${locks[@]}"; do
+    l=$(lock_versions "$repo/$f")
+    [ "$l" = "$v" ] || {
+      echo "$f: workspace version(s) $(echo "$l" | tr '\n' ' ')!= $v (run ci/version.sh set $v)" >&2
+      ok=0
+    }
+  done
   [ "$(meta_version)" = "$v" ] || {
     echo "$(basename "$meta"): newest release $(meta_version) != $v (run ci/version.sh set $v)" >&2
     ok=0
@@ -147,7 +155,7 @@ bump) set_version "$(bump "${2:-}")" ;;
 commit | cmt) commit_version ;;
 tag) tag_version ;;
 *)
-  sed -n '9,16p' "$0" >&2
+  sed -n '10,17p' "$0" >&2
   exit 2
   ;;
 esac
