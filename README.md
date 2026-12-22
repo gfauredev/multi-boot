@@ -196,7 +196,8 @@ Bump the version in a pull request and merge it into `main` once CI passes:
 ci/version.sh bump minor     # or: ci/version.sh set 1.2.0; ci/version.sh check
 ```
 
-Then tag `main` and push the SemVer tag (triggers `.github/workflows/cd.yml` directly, without re-running tests):
+Then tag `main` and push the SemVer tag (triggers `.github/workflows/cd.yml`
+directly, without re-running tests):
 
 ```bash
 git tag "v$(ci/version.sh)" && git push origin "v$(ci/version.sh)"
