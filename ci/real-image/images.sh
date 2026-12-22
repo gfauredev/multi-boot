@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Catalogue of real, unmodified images used by ci/real-image/run.sh.
-# Usage: images.sh NAME  ->  prints "KIND URL [member=GLOB] [ext=EXT] [sha256=HEX]"
+# Usage: images.sh NAME  ->  prints "KIND URL [member=GLOB] [ext=EXT] [sha256=HEX]
+#        [fallback=URL]"
 #   KIND: linux | bsd | tool (booted until DHCP or a known screen, see
 #         run.sh) | windows (unattended Setup);
 #   URL: the image, or a .zip, .bz2 or .xz holding it;
 #   member: the file to take from a .zip (default: its only .iso/.img);
 #   ext: iso | img | efi, the image type (default: from the URL);
-#   sha256: the download's checksum, from the publisher (checked).
+#   sha256: the download's checksum, from the publisher (checked);
+#   fallback: the same image elsewhere, for when URL fails.
 # Versioned file names are resolved from the official directory listings so
 # the tests follow current releases.
 set -euo pipefail
@@ -58,9 +60,13 @@ opensuse-tumbleweed)
   # that one is kept, so a snapshot named here can be gone by the time it
   # is downloaded: the download goes through the Current alias, the
   # snapshot in the fragment (IMAGE_CACHE and ci/plan.sh notice a new one).
+  # download.opensuse.org redirects to a mirror, which can be down or lack
+  # the file (and retries get the same one): fall back to openSUSE's own
+  # server.
   base=https://download.opensuse.org/tumbleweed/iso/
+  file=openSUSE-Tumbleweed-NET-x86_64-Current.iso
   snap=$(latest $base 'openSUSE-Tumbleweed-NET-x86_64-Snapshot[0-9]+-Media\.iso' | grep -oE 'Snapshot[0-9]+')
-  echo "linux ${base}openSUSE-Tumbleweed-NET-x86_64-Current.iso#$snap" ;;
+  echo "linux $base$file#$snap fallback=https://downloadcontent.opensuse.org/tumbleweed/iso/$file" ;;
 rocky)
   # Boot ISO (Anaconda, network install) of the newest major release.
   rel=https://download.rockylinux.org/pub/rocky/

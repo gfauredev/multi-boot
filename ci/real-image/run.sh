@@ -72,13 +72,14 @@ case $kind in linux | bsd | tool | windows) ;; *)
   echo "$name: unknown image (see ci/real-image/images.sh; with IMAGE_FILE, set KIND=linux|bsd|tool|windows)" >&2
   exit 2 ;;
 esac
-# Archive member and image type (images.sh's key=value fields).
-member="" ext="" sha256=""
+# Archive member, image type, etc. (images.sh's key=value fields).
+member="" ext="" sha256="" fallback=""
 for kv in $extra; do
   case $kv in
   member=*) member=${kv#member=} ;;
   ext=*) ext=${kv#ext=} ;;
   sha256=*) sha256=${kv#sha256=} ;;
+  fallback=*) fallback=${kv#fallback=} ;;
   esac
 done
 # The URL without query or fragment (curl sends no fragment).
@@ -124,17 +125,28 @@ df -h "$work"
 [ -n "${IMAGE_FILE:-}" ] || log "downloading $url (unless cached)"
 # Downloads the image to $1, unpacking it if the URL is an archive.
 fetch() {
-  local dl=$1.download rc tries=0
+  local dl=$1.download from=$url rc tries=0
   rm -f "$dl"
   # A transfer cut off midway (curl 18: partial file, 56: receive error,
   # 92: HTTP/2 stream error) resumes where it stopped; curl's own --retry
-  # retries only transient errors before any data.
-  until curl -fL --retry 5 --retry-delay 10 --no-progress-meter -C - -o "$dl" "$url"; do
+  # retries the other transient errors. A server that does not answer
+  # within 20 s, or stalls for 60 s, is a timeout (28): retried, not waited
+  # for. Any other failure: the fallback URL, if any, from the start (it may
+  # hold another build).
+  until curl -fL --connect-timeout 20 --speed-limit 1024 --speed-time 60 \
+    --retry 5 --retry-delay 10 --no-progress-meter -C - -o "$dl" "$from"; do
     rc=$?
     tries=$((tries + 1))
-    case $rc in 18 | 56 | 92) [ $tries -lt 5 ] || exit $rc ;; *) exit $rc ;; esac
-    log "download cut off (curl $rc) after $(($(stat -c %s "$dl" 2>/dev/null || echo 0) >> 20)) MiB: resuming"
-    sleep 10
+    if [[ $rc =~ ^(18|56|92)$ ]] && [ $tries -lt 5 ]; then
+      log "download cut off (curl $rc) after $(($(stat -c %s "$dl" 2>/dev/null || echo 0) >> 20)) MiB: resuming"
+      sleep 10
+    elif [ -n "$fallback" ] && [ "$from" != "$fallback" ]; then
+      log "download failed (curl $rc): trying $fallback"
+      from=$fallback tries=0
+      rm -f "$dl"
+    else
+      exit $rc
+    fi
   done
   sha256sum "$dl" | sed "s|$dl|${path##*/}|" >"$out/sha256-download.txt"
   if [ -n "$sha256" ] && ! grep -q "^$sha256 " "$out/sha256-download.txt"; then
