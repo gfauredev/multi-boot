@@ -130,7 +130,9 @@ impl<D: ReadAt> Journal<D> {
     /// Starts a new session: returns its number (1-based); the caller then
     /// appends a line starting with [`SESSION_MARK`].
     pub fn begin_session(&mut self) -> u64 {
-        self.header.sessions += 1;
+        // Saturating: the count comes from the file, and an overflow would
+        // stop the boot menu at every start.
+        self.header.sessions = self.header.sessions.saturating_add(1);
         self.header.sessions
     }
 
@@ -149,7 +151,7 @@ impl<D: ReadAt> Journal<D> {
             h.next += n as u64;
             if h.next == self.size {
                 h.next = HEADER;
-                h.wraps += 1;
+                h.wraps = h.wraps.saturating_add(1);
             }
         }
         self.dev.write_at(0, &h.render())?;
@@ -257,6 +259,21 @@ mod tests {
         let dev = RamDevice::new(alloc::vec![0xAAu8; 8192], 512);
         let j = Journal::open(dev, 8192).unwrap();
         assert_eq!(j.header(), Header::EMPTY);
+    }
+
+    #[test]
+    fn counters_do_not_overflow() {
+        let h = Header {
+            next: 4000,
+            wraps: u64::MAX,
+            sessions: u64::MAX,
+        };
+        let mut f = initial(4096);
+        f[..512].copy_from_slice(&h.render());
+        append_session_in(&mut f, "t", &"line\n".repeat(100)).unwrap();
+        let h = Header::parse(&f, 4096).unwrap();
+        assert!(h.next < 4000, "wrapped");
+        assert_eq!((h.wraps, h.sessions), (u64::MAX, u64::MAX));
     }
 
     #[test]
