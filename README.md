@@ -2,7 +2,9 @@
 
 <!--toc:start-->
 
+- [Architectures](#architectures)
 - [Usage](#usage)
+  - [Boot Menu](#boot-menu)
   - [Auto Persistence](#auto-persistence)
   - [Boot Log (Bug Reports)](#boot-log-bug-reports)
   - [Configuration](#configuration)
@@ -19,7 +21,7 @@ Boot any image copied to a drive as if each had been written to it directly.
 Ventoy alternative but smaller scope, pure Rust, and Nix reproducible build.
 
 - Linux, macOS, Windows simple CLI
-- UEFI and legacy BIOS support
+- UEFI and legacy BIOS support, on x86 and ARM, 64-bit and 32-bit
   - 16 MiB FAT16 EFI System Partition holding the EFI app
   - Disk first sectors holding the BIOS boot code
 - `.iso`, `.img`, `.efi` bootable images support
@@ -28,7 +30,29 @@ Ventoy alternative but smaller scope, pure Rust, and Nix reproducible build.
 - Secure Boot support (with one custom key enrolled into EFI firmware)
 - GPT or MBR partition table
 - exFAT or FAT32 bootable images storage
+- Fuzzy search of the images by file name in the boot menu
 - Auto persistence support for Debian, Arch Linux, some derivatives
+
+## Architectures
+
+A drive boots on every one of them, whichever machine installed it. The image
+must support the machine too: multiboot does not emulate anything.
+
+| Boot | 64-bit | 32-bit |
+| --- | --- | --- |
+| x86 UEFI | `BOOTX64.EFI` | `BOOTIA32.EFI` |
+| ARM UEFI | `BOOTAA64.EFI` | `BOOTARM.EFI` (ARMv7) |
+| x86 legacy BIOS | yes | yes (Pentium and later) |
+
+> Secure Boot needs a 64-bit machine: Microsoft signs no 32-bit shim
+
+| Command line | 64-bit | 32-bit |
+| --- | --- | --- |
+| Linux, x86 | `x86_64-linux`, Flatpak | `i586-linux` |
+| Linux, ARM | `aarch64-linux`, Flatpak | `armv6-linux` (hardware floating point) |
+| Windows, x86 | `x86_64-windows` | `i686-windows` |
+| Windows, ARM | `aarch64-windows` | |
+| macOS | `macos` (Intel and Apple silicon) | |
 
 ## Usage
 
@@ -68,6 +92,14 @@ multiboot install /dev/sdX --esp-fs fat32 # 64 MiB FAT32 ESP (defaults to 16 MiB
 ```bash
 multiboot add /dev/sdX ~/some.iso            # contiguous copy
 ```
+
+### Boot Menu
+
+Up and Down select an image, Enter boots it. Typing searches the file names: the
+letters typed must appear in this order, not necessarily side by side, and
+separate words in any order (`ubsrv` or `server ub` find
+`ubuntu-24.04-live-server-amd64.iso`). The best match comes first. Backspace
+erases, Esc shows every image again (then, on UEFI, returns to the firmware).
 
 ### Auto Persistence
 
@@ -158,7 +190,15 @@ cargo test           # host crates
 ```
 
 ```bash
-cargo build -p mb-efi --target x86_64-unknown-uefi
+cargo build -p mb-efi --target x86_64-unknown-uefi # or aarch64-, i686-
+```
+
+```bash
+cargo build --release -p mb-efi --target armv7a-none-eabi # 32-bit ARM, then see crates/mb-armefi
+```
+
+```bash
+cargo build --release -p mb-bios --target i586-unknown-linux-gnu # legacy BIOS
 ```
 
 ```bash
@@ -249,10 +289,10 @@ release workflow refuses it otherwise.
 - OSDev Wiki: [Memory Map (x86)](https://wiki.osdev.org/Memory_Map_(x86))
   (conventional memory, EBDA, BDA word at `0x413`),
   [Detecting Memory (x86)](https://wiki.osdev.org/Detecting_Memory_(x86))
-  (E820), [Setting Up Long Mode](https://wiki.osdev.org/Setting_Up_Long_Mode),
+  (E820), [Protected Mode](https://wiki.osdev.org/Protected_Mode),
   [A20 Line](https://wiki.osdev.org/A20_Line)
 - [Intel 64 and IA-32 Architectures Software Developer's Manuals](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html),
-  volume 3: mode switching (real, protected, long mode) and paging
+  volume 3: mode switching (real and protected mode)
 - Andries Brouwer's
   [list of MBR partition types](https://www.win.tue.nl/~aeb/partitions/partition_types-1.html)
 - [MEMDISK](https://wiki.syslinux.org/wiki/index.php?title=MEMDISK) (Syslinux)
