@@ -6,7 +6,7 @@
 }:
 let
   inherit (pkgs) lib;
-  inherit (pkgs.stdenv.hostPlatform) isLinux isDarwin isx86_64;
+  inherit (pkgs.stdenv.hostPlatform) isLinux isx86_64;
   toolchain = pkgs.rust-bin.fromRustupToolchainFile ../rust-toolchain.toml;
   craneLib = (crane.mkLib pkgs).overrideToolchain (_: toolchain);
 
@@ -34,87 +34,137 @@ let
   # Host crates (default workspace members).
   hostDeps = craneLib.buildDepsOnly (common // { pname = "multiboot-deps"; });
 
+  # LLVM's objcopy, of the compiler's own version: every architecture's ELF
+  # files, on every host.
+  objcopy = "${toolchain}/lib/rustlib/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/bin/llvm-objcopy";
+
   # UEFI binaries: no_std, so build in one step (no dummy-source deps build).
   uefiTargets = {
     x86_64 = "BOOTX64.EFI";
     aarch64 = "BOOTAA64.EFI";
     i686 = "BOOTIA32.EFI";
+    # No UEFI target: an ELF file that objcopy makes a PE one (mb-armefi).
+    armv7a = "BOOTARM.EFI";
   };
   mkEfi =
-    crate: target: name:
+    crate: arch: name:
+    let
+      elf = arch == "armv7a";
+      target = if elf then "armv7a-none-eabi" else "${arch}-unknown-uefi";
+    in
     craneLib.buildPackage (
       common
       // {
-        pname = "${crate}-${target}";
+        pname = "${crate}-${arch}";
         cargoArtifacts = null;
-        cargoExtraArgs = "-p ${crate} --target ${target}-unknown-uefi";
+        cargoExtraArgs = "-p ${crate} --target ${target}";
         doCheck = false;
         installPhaseCommand = ''
           mkdir -p $out
-          cp target/${target}-unknown-uefi/release/${crate}.efi $out/${name}
+          ${
+            if elf then
+              "${objcopy} -O binary target/${target}/release/${crate} $out/${name}"
+            else
+              "cp target/${target}/release/${crate}.efi $out/${name}"
+          }
         '';
       }
     );
-  efi = lib.mapAttrs (target: name: mkEfi "mb-efi" target name) uefiTargets;
-  x86Binutils =
-    if isLinux && isx86_64 then
-      pkgs.binutils-unwrapped
-    else
-      pkgs.pkgsCross.gnu64.buildPackages.binutils-unwrapped;
-  objcopy = if isLinux && isx86_64 then "objcopy" else "x86_64-unknown-linux-gnu-objcopy";
-  # Legacy BIOS boot code (x86 only): stage 1 (MBR code) and stage 2.
+  efi = lib.mapAttrs (mkEfi "mb-efi") uefiTargets;
+  # Legacy BIOS boot code (x86 only, one for 32-bit and 64-bit CPUs): stage 1
+  # (MBR code) and stage 2.
   bios = craneLib.buildPackage (
     common
     // {
       pname = "mb-bios";
       cargoArtifacts = null;
-      cargoExtraArgs = "-p mb-bios --target x86_64-unknown-none";
+      cargoExtraArgs = "-p mb-bios --target i586-unknown-linux-gnu";
       doCheck = false;
-      # GNU objcopy for x86_64 ELF: the host's own on x86_64 Linux, else a
-      # cross one (Darwin's binutils read Mach-O only).
-      nativeBuildInputs = [ x86Binutils ];
       installPhaseCommand = ''
         mkdir -p $out
-        elf=target/x86_64-unknown-none/release/mb-bios
+        elf=target/i586-unknown-linux-gnu/release/mb-bios
         ${objcopy} -O binary -j .mbr $elf $out/mbr.bin
         ${objcopy} -O binary -R .mbr $elf $out/stage2.bin
         test "$(stat -c %s $out/mbr.bin)" -le 424
       '';
     }
   );
-  # Windows PE helper run by the temporary answer file (mb_image::windows):
-  # cross-compiled with MinGW (static CRT, no timestamp in the PE header),
-  # on x86_64 Linux and on macOS (Apple silicon).
-  winCross = pkgs.pkgsCross.mingw-msvcrt-x86_64;
-  winHelper = craneLib.buildPackage (
-    common
-    // {
-      pname = "mb-winhelper";
-      cargoArtifacts = null;
-      cargoExtraArgs = "-p mb-winhelper";
-      CARGO_BUILD_TARGET = "x86_64-pc-windows-gnu";
-      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = "${winCross.stdenv.cc}/bin/x86_64-w64-mingw32-gcc";
-      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS = "-L native=${winCross.windows.pthreads}/lib -C link-arg=-Wl,--no-insert-timestamp";
-      # dlltool (windows-sys import libraries) is on PATH through the wrapper.
-      depsBuildBuild = [ winCross.stdenv.cc ];
-      doCheck = false;
-      installPhaseCommand = ''
-        mkdir -p $out
-        cp target/x86_64-pc-windows-gnu/release/mbwin.exe $out/mbwin-x64.exe
-      '';
+  # Windows programs, by the names Microsoft gives the architectures:
+  # cross-compiled with MinGW (static CRT, no timestamp in the PE header).
+  windowsTargets = {
+    x64 = {
+      target = "x86_64-pc-windows-gnu";
+      cross = pkgs.pkgsCross.mingw-msvcrt-x86_64;
+    };
+    x86 = rec {
+      target = "i686-pc-windows-gnu";
+      cross = pkgs.pkgsCross.mingw-msvcrt-i686;
+      # What this GCC's unwinder is built on (statically), and what that uses.
+      libs = [
+        "-L${cross.windows.mcfgthreads}/lib"
+        "-l:libmcfgthread.a"
+        "-lmingwex"
+        "-lmsvcrt"
+        "-lkernel32"
+        "-lntdll"
+      ];
+    };
+    arm64 = {
+      target = "aarch64-pc-windows-gnullvm";
+      cross = pkgs.pkgsCross.mingw-ucrt-aarch64;
+    };
+  };
+  mkWindows =
+    {
+      crate,
+      # Its file in target/ARCH/release, and where it goes in $out.
+      exe,
+      dest,
+      args ? { },
+    }:
+    {
+      target,
+      cross,
+      libs ? [ ],
+    }:
+    let
+      cargoEnv = "CARGO_TARGET_${lib.toUpper (lib.replaceStrings [ "-" ] [ "_" ] target)}";
+    in
+    craneLib.buildPackage (
+      common
+      // {
+        pname = "${crate}-windows";
+        cargoArtifacts = null;
+        cargoExtraArgs = "-p ${crate}";
+        CARGO_BUILD_TARGET = target;
+        "${cargoEnv}_LINKER" = "${cross.stdenv.cc}/bin/${cross.stdenv.cc.targetPrefix}cc";
+        "${cargoEnv}_RUSTFLAGS" =
+          "-L native=${cross.windows.pthreads}/lib -C link-arg=-Wl,--no-insert-timestamp"
+          + lib.concatMapStrings (l: " -C link-arg=${l}") libs;
+        # dlltool (windows-sys import libraries) is on PATH through the wrapper.
+        depsBuildBuild = [ cross.stdenv.cc ];
+        doCheck = false;
+        installPhaseCommand = ''
+          install -D target/${target}/release/${exe} $out/${dest}
+        '';
+      }
+      // args
+    );
+  # Helper run by the temporary answer file (mb_image::windows).
+  winHelpers = lib.mapAttrs (
+    arch:
+    mkWindows {
+      crate = "mb-winhelper";
+      exe = "mbwin.exe";
+      dest = "mbwin-${arch}.exe";
     }
-  );
-  efiAll = pkgs.runCommand "multiboot-efi" { } (
-    ''
-      mkdir -p $out/bios
-      ${lib.concatMapStringsSep "\n" (d: "cp ${d}/* $out/") (lib.attrValues efi)}
-      cp ${bios}/* $out/bios/
-    ''
-    + lib.optionalString (isx86_64 || isDarwin) ''
-      mkdir -p $out/windows
-      cp ${winHelper}/mbwin-x64.exe $out/windows/
-    ''
-  );
+  ) windowsTargets;
+  efiAll = pkgs.runCommand "multiboot-efi" { } ''
+    mkdir -p $out/bios $out/windows
+    ${lib.concatMapStringsSep "\n" (d: "cp ${d}/* $out/") (lib.attrValues efi)}
+    cp ${bios}/* $out/bios/
+    ${lib.concatMapStringsSep "\n" (d: "cp ${d}/* $out/windows/") (lib.attrValues winHelpers)}
+  '';
 
   cli = craneLib.buildPackage (
     common
@@ -141,40 +191,44 @@ let
     }
   );
 
-  # Statically linked CLI (musl): runs on any Linux and in the Flatpak.
-  cliStatic = craneLib.buildPackage (
-    common
-    // {
-      pname = "multiboot-static";
-      cargoExtraArgs = "-p mb-cli";
-      CARGO_BUILD_TARGET = "${pkgs.stdenv.hostPlatform.parsed.cpu.name}-unknown-linux-musl";
-      CARGO_BUILD_RUSTFLAGS = "-C target-feature=+crt-static";
-      MB_EFI_DIR = efiAll;
-      doCheck = false;
-      meta.mainProgram = "multiboot";
-    }
-  );
+  # Statically linked CLIs (musl), linked with Rust's own lld and C runtime
+  # objects: they run on any Linux (32-bit x86: Pentium and later; 32-bit
+  # ARM: ARMv6 with hardware floating point, a Raspberry Pi 1, and later),
+  # and in the Flatpak.
+  linuxTargets = {
+    x86_64 = "x86_64-unknown-linux-musl";
+    i586 = "i586-unknown-linux-musl";
+    aarch64 = "aarch64-unknown-linux-musl";
+    armv6 = "arm-unknown-linux-musleabihf";
+  };
+  cliStatics = lib.mapAttrs (
+    arch: target:
+    craneLib.buildPackage (
+      common
+      // {
+        pname = "multiboot-static-${arch}";
+        cargoExtraArgs = "-p mb-cli";
+        CARGO_BUILD_TARGET = target;
+        "CARGO_TARGET_${lib.toUpper (lib.replaceStrings [ "-" ] [ "_" ] target)}_LINKER" = "rust-lld";
+        CARGO_BUILD_RUSTFLAGS = "-C target-feature=+crt-static -C link-self-contained=yes";
+        MB_EFI_DIR = efiAll;
+        doCheck = false;
+        meta.mainProgram = "multiboot";
+      }
+    )
+  ) linuxTargets;
+  cliStatic = cliStatics.${pkgs.stdenv.hostPlatform.parsed.cpu.name};
 
-  # Windows CLI (x86_64), cross-compiled with MinGW like the helper: one
-  # static .exe with everything embedded.
-  cliWindows = craneLib.buildPackage (
-    common
-    // {
-      pname = "multiboot-windows";
-      cargoArtifacts = null;
-      cargoExtraArgs = "-p mb-cli";
-      CARGO_BUILD_TARGET = "x86_64-pc-windows-gnu";
-      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = "${winCross.stdenv.cc}/bin/x86_64-w64-mingw32-gcc";
-      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS = "-L native=${winCross.windows.pthreads}/lib -C link-arg=-Wl,--no-insert-timestamp";
-      depsBuildBuild = [ winCross.stdenv.cc ];
-      MB_EFI_DIR = efiAll;
-      doCheck = false;
-      installPhaseCommand = ''
-        mkdir -p $out/bin
-        cp target/x86_64-pc-windows-gnu/release/multiboot.exe $out/bin/
-      '';
+  # Windows CLIs, one static .exe with everything embedded.
+  cliWindows = lib.mapAttrs (
+    _:
+    mkWindows {
+      crate = "mb-cli";
+      exe = "multiboot.exe";
+      dest = "bin/multiboot.exe";
+      args.MB_EFI_DIR = efiAll;
     }
-  );
+  ) windowsTargets;
 
   payload = mkEfi "mb-test-payload" "x86_64" "BOOTX64.EFI";
   payloadAll = pkgs.symlinkJoin {
@@ -219,16 +273,25 @@ in
       payload
       bios
       ;
-    win-helper = winHelper;
-    cli-windows = cliWindows;
+    win-helper = winHelpers.x64;
+    win-helper-x86 = winHelpers.x86;
+    win-helper-arm64 = winHelpers.arm64;
+    cli-windows = cliWindows.x64;
+    cli-windows-x86 = cliWindows.x86;
+    cli-windows-arm64 = cliWindows.arm64;
     efi-x86_64 = efi.x86_64;
     efi-aarch64 = efi.aarch64;
     efi-ia32 = efi.i686;
+    efi-arm = efi.armv7a;
   }
   # Linux only: the static CLI, test images, firmware, Secure Boot signing
   # (sbsigntool) and the real-image tools (KVM).
   // lib.optionalAttrs isLinux {
     cli-static = cliStatic;
+    cli-static-x86_64 = cliStatics.x86_64;
+    cli-static-i586 = cliStatics.i586;
+    cli-static-aarch64 = cliStatics.aarch64;
+    cli-static-armv6 = cliStatics.armv6;
     test-iso-payload = testIsos.payload;
     test-iso-bios-payload = testIsos.biosPayload;
     test-disk-payload = testIsos.diskPayload;
@@ -299,12 +362,22 @@ in
         cargoClippyExtraArgs = "-- --deny warnings";
       }
     );
+    # The 32-bit loaders: BIOS and ARM UEFI.
     clippy-bios = craneLib.cargoClippy (
       common
       // {
         pname = "multiboot-clippy-bios";
         cargoArtifacts = null;
-        cargoExtraArgs = "-p mb-bios --target x86_64-unknown-none";
+        cargoExtraArgs = "-p mb-bios --target i586-unknown-linux-gnu";
+        cargoClippyExtraArgs = "-- --deny warnings";
+      }
+    );
+    clippy-uefi-arm = craneLib.cargoClippy (
+      common
+      // {
+        pname = "multiboot-clippy-uefi-arm";
+        cargoArtifacts = null;
+        cargoExtraArgs = "-p mb-efi -p mb-test-payload --target armv7a-none-eabi";
         cargoClippyExtraArgs = "-- --deny warnings";
       }
     );
@@ -315,7 +388,12 @@ in
         cargoArtifacts = hostDeps;
       }
     );
-    inherit (efi) x86_64 aarch64 i686;
+    inherit (efi)
+      x86_64
+      aarch64
+      i686
+      armv7a
+      ;
     inherit bios;
   }
   # Linux tools (exfatprogs, util-linux, Wine...).
@@ -482,51 +560,103 @@ in
   // lib.optionalAttrs (isLinux && isx86_64) (
     vmTests
     // {
-      # The Windows CLI under Wine, on image files: install, add an ISO, a
-      # disk image and an EFI application, list, explain, check; the Linux
-      # CLI must read the result the same way.
+      # The Windows CLIs (64-bit and 32-bit) under Wine, on image files:
+      # install, add an ISO, a disk image and an EFI application, list,
+      # explain, check; the Linux CLI must read the result the same way.
+      # The ARM64 one runs in CI (.github/workflows/e2e.yml).
       windows-cli =
         pkgs.runCommand "multiboot-windows-cli"
           {
             nativeBuildInputs = [
-              pkgs.wine64
+              pkgs.wineWow64Packages.stable
               cli
             ];
           }
           ''
             export HOME=$PWD WINEPREFIX=$PWD/wine WINEDEBUG=-all
             # Wine's own messages go to stderr: shown only on failure.
-            mb() { wine ${cliWindows}/bin/multiboot.exe "$@" 2>>stderr.log; }
+            mb() { wine "$exe" "$@" 2>>stderr.log; }
             trap 'echo "=== stderr (Wine and the tool):"; tail -n 30 stderr.log' ERR
             set -euo pipefail
-            mb --version > version.txt
-            multiboot --version | diff - version.txt
-            truncate -s 1G stick.img
             cp ${testIsos.payload} test.iso
             cp ${testIsos.diskPayload} test.img
             cp ${payload}/BOOTX64.EFI tool.efi
-            mb install 'Z:'"$(pwd | tr / '\\')"'\stick.img' --yes --seed 1
-            for f in test.iso test.img tool.efi; do
-              mb add stick.img "$f" --dest /isos
+            for exe in ${cliWindows.x64}/bin/multiboot.exe ${cliWindows.x86}/bin/multiboot.exe; do
+              echo "=== $exe"
+              mb --version > version.txt
+              multiboot --version | diff - version.txt
+              rm -f stick.img && truncate -s 1G stick.img
+              mb install 'Z:'"$(pwd | tr / '\\')"'\stick.img' --yes --seed 1
+              for f in test.iso test.img tool.efi; do
+                mb add stick.img "$f" --dest /isos
+              done
+              mb list stick.img | tee list-windows.txt
+              multiboot list stick.img | tee list-linux.txt
+              diff list-windows.txt list-linux.txt
+              grep -q 'disk image (GPT, 2 partitions)' list-linux.txt
+              grep -q 'EFI application (x64)' list-linux.txt
+              mb explain stick.img > explain.txt
+              grep -q 'medium:  Disk (512-byte blocks)' explain.txt
+              mb check stick.img > check.txt
+              grep -qx ok check.txt
+              multiboot check stick.img
+              # Without --seed (the OS random source), and persistence, which
+              # never takes one.
+              rm stick.img && truncate -s 1G stick.img
+              mb install stick.img --yes
+              mb add stick.img ${testIsos.payload} --dest /isos
+              mb check stick.img > check.txt
+              grep -qx ok check.txt
             done
-            mb list stick.img | tee list-windows.txt
-            multiboot list stick.img | tee list-linux.txt
-            diff list-windows.txt list-linux.txt
-            grep -q 'disk image (GPT, 2 partitions)' list-linux.txt
-            grep -q 'EFI application (x64)' list-linux.txt
-            mb explain stick.img > explain.txt
-            grep -q 'medium:  Disk (512-byte blocks)' explain.txt
-            mb check stick.img > check.txt
-            grep -qx ok check.txt
-            multiboot check stick.img
-            # Without --seed (the OS random source), and persistence, which
-            # never takes one.
-            rm stick.img && truncate -s 1G stick.img
-            mb install stick.img --yes
-            mb add stick.img ${testIsos.payload} --dest /isos
-            mb check stick.img > check.txt
-            grep -qx ok check.txt
             mkdir -p $out && cp list-*.txt $out/
+          '';
+
+      # The static CLI of every Linux architecture (QEMU user emulation) must
+      # make the drive this machine's CLI makes, byte for byte but the boot
+      # log, which names the machine and the command.
+      static-cli =
+        pkgs.runCommand "multiboot-static-cli"
+          {
+            nativeBuildInputs = [
+              pkgs.qemu-user
+              cli
+            ];
+          }
+          ''
+            set -euo pipefail
+            cp ${testIsos.payload} test.iso
+            # COMMAND...: makes stick.img, and plain.img, its copy with the
+            # log zeroed; then persistence (its volume has a random UUID).
+            drive() {
+              rm -f stick.img && truncate -s 1G stick.img
+              "$@" install stick.img --yes --seed 1 2>&1
+              "$@" add stick.img test.iso --dest /isos 2>&1
+              "$@" explain stick.img
+              cp --sparse=always stick.img plain.img
+              "$@" cat stick.img /multiboot/log.txt > log
+              local at
+              at=$(grep -obUaF "$(head -n 1 log)" plain.img | head -n 1 | cut -d: -f1)
+              head -c "$(stat -c %s log)" /dev/zero |
+                dd of=plain.img bs=1M oflag=seek_bytes seek="$at" conv=notrunc status=none
+              "$@" persistence stick.img /isos/test.iso --size 16M 2>&1
+              "$@" check stick.img
+              multiboot check stick.img
+            }
+            drive multiboot > native.txt
+            mv plain.img native.img
+            for run in \
+              "i586 qemu-i386 -cpu pentium ${cliStatics.i586}" \
+              "armv6 qemu-arm -cpu arm1176 ${cliStatics.armv6}" \
+              "aarch64 qemu-aarch64 ${cliStatics.aarch64}" \
+              "x86_64 qemu-x86_64 ${cliStatics.x86_64}"; do
+              read -r arch run <<<"$run"
+              echo "=== $arch"
+              read -ra run <<<"$run/bin/multiboot"
+              [ "$("''${run[@]}" --version)" = "$(multiboot --version)" ]
+              drive "''${run[@]}" > "$arch.txt"
+              cmp native.img plain.img
+            done
+            mkdir -p $out && cp ./*.txt $out/
           '';
     }
   );

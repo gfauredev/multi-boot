@@ -14,9 +14,10 @@
 #   3. build (CLI, UEFI and BIOS binaries, test images), reproducibility
 #   4. unit tests, with the line coverage report (job summary); fails below
 #      80% or more than 2 points below the previous run's; then the oracles
-#      (drives checked with independent tools)
-#   5. boot tests (QEMU/KVM + OVMF, hermetic; x86_64, aarch64 and ia32
-#      UEFI, legacy BIOS), and, alongside: the power-loss test
+#      (drives checked with independent tools) and the command line of every
+#      architecture, for Linux (QEMU) and Windows (Wine)
+#   5. boot tests (QEMU/KVM + OVMF, hermetic; x86_64, ia32, aarch64
+#      and 32-bit ARM UEFI, legacy BIOS on 64-bit and 32-bit CPUs), and, alongside: the power-loss test
 #      (nix/power-loss.sh), the command line's end-to-end tests on Linux,
 #      macOS (universal binary + Nix package/devShell), Windows and Flatpak
 #      (.github/workflows/e2e.yml), a minute of fuzzing per parser
@@ -131,8 +132,8 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           HEAVY: ${{ needs.gate.outputs.full == 'true' && '1' || '0' }}
           FORCE: ${{ inputs.run }}
-          CHECKS: format lint build reproducibility unit-tests coverage oracles power-loss coverage-combined
-          VM: vm-payload vm-hidpi-payload vm-aa64-payload vm-ia32-payload vm-nixos-direct vm-nixos-window vm-nixos-ramdisk vm-sb-payload vm-sb-unsigned vm-sb-not-enrolled vm-mbr-payload vm-mbr-nixos-window vm-bios-payload vm-bios-floppy-payload vm-bios-mbr-payload vm-bios-nixos-window vm-windows-answer vm-bios-windows-answer vm-fat32-nixos-window vm-bios-fat32-mbr-payload vm-fat32-windows-answer vm-img-payload vm-bios-img-payload vm-efi-payload vm-ignore vm-default vm-bios-default vm-default-missing vm-bios-default-missing vm-nondestructive vm-bios-nondestructive vm-persistence vm-bios-persistence
+          CHECKS: format lint build reproducibility unit-tests coverage oracles cli-arches power-loss coverage-combined
+          VM: vm-payload vm-hidpi-payload vm-aa64-payload vm-arm-payload vm-ia32-payload vm-nixos-direct vm-nixos-window vm-nixos-ramdisk vm-sb-payload vm-sb-unsigned vm-sb-not-enrolled vm-mbr-payload vm-mbr-nixos-window vm-bios-payload vm-bios-i586-payload vm-bios-floppy-payload vm-bios-mbr-payload vm-bios-nixos-window vm-windows-answer vm-bios-windows-answer vm-fat32-nixos-window vm-bios-fat32-mbr-payload vm-fat32-windows-answer vm-img-payload vm-bios-img-payload vm-efi-payload vm-ignore vm-search vm-bios-search vm-default vm-bios-default vm-default-missing vm-bios-default-missing vm-nondestructive vm-bios-nondestructive vm-persistence vm-bios-persistence
         run: |
           set -euo pipefail
           read -ra units <<< "$CHECKS $VM"
@@ -154,6 +155,7 @@ jobs:
           ci/run.sh lint nix build -L --keep-going --no-link \
             .#checks.x86_64-linux.clippy \
             .#checks.x86_64-linux.clippy-uefi \
+            .#checks.x86_64-linux.clippy-uefi-arm \
             .#checks.x86_64-linux.clippy-bios \
             .#checks.x86_64-linux.lint-scripts
       - if: fromJSON(steps.plan.outputs.run)['lint']
@@ -227,6 +229,13 @@ jobs:
         uses: ./.github/actions/passed
         with:
           key: ${{ fromJSON(steps.plan.outputs.keys)['oracles'] }}
+      - name: Command line of every architecture (QEMU, Wine)
+        if: fromJSON(steps.plan.outputs.run)['cli-arches']
+        run: ci/run.sh cli-arches nix build -L --keep-going --no-link .#checks.x86_64-linux.static-cli .#checks.x86_64-linux.windows-cli
+      - if: fromJSON(steps.plan.outputs.run)['cli-arches']
+        uses: ./.github/actions/passed
+        with:
+          key: ${{ fromJSON(steps.plan.outputs.keys)['cli-arches'] }}
 
   vm:
     name: boot tests (QEMU/KVM + OVMF)

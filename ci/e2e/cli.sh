@@ -98,7 +98,7 @@ file_mode() {
   [ "$(sum stick.img)" = "$before" ] || fail "--dry-run changed the image"
   mb install stick.img --yes --seed 1
   mb check stick.img | tee check.txt
-  has check.txt '^GPT: primary ok backup ok' 'BOOTX64\.EFI' 'BOOTAA64\.EFI' 'BOOTIA32\.EFI' \
+  has check.txt '^GPT: primary ok backup ok' 'BOOTX64\.EFI' 'BOOTAA64\.EFI' 'BOOTIA32\.EFI' 'BOOTARM\.EFI' \
     'BIOS boot: installed' 'data: exFAT label "MULTIBOOT"' '^ok$'
 
   step "add, list, explain"

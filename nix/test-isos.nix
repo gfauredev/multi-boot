@@ -3,7 +3,8 @@
   pkgs,
   nixpkgs,
   payload,
-  # The payload for every UEFI architecture (BOOTX64, BOOTAA64, BOOTIA32).
+  # The payload for every UEFI architecture (BOOTX64, BOOTAA64, BOOTIA32,
+  # BOOTARM).
   payloadAll,
 }:
 let
@@ -106,7 +107,7 @@ in
   # The test payload as a plain UEFI application file (.efi).
   efiPayload = "${payload}/BOOTX64.EFI";
   payload = mkPayloadIso payload;
-  # For the other architectures' boot tests (aarch64, ia32).
+  # For the other architectures' boot tests (aarch64, arm, ia32).
   payloadAll = mkPayloadIso payloadAll;
   windowsPayload = mkPayloadIso windowsLikePayload;
   biosWindowsPayload = mkBiosPayloadIso true;

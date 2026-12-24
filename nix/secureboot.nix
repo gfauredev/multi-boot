@@ -69,6 +69,7 @@ let
       # No Microsoft-signed 32-bit shim exists: unsigned, for machines
       # without Secure Boot.
       install -m644 ${efiAll}/BOOTIA32.EFI "$out/EFI/BOOT/BOOTIA32.EFI"
+      install -m644 ${efiAll}/BOOTARM.EFI "$out/EFI/BOOT/BOOTARM.EFI"
       openssl x509 -in "$cert" -outform DER -out "$out/ENROLLME.CER"
       chmod 755 "$out" "$out/EFI" "$out/EFI/BOOT"
       chmod 644 "$out/ENROLLME.CER" "$out"/EFI/BOOT/*

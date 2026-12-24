@@ -1,9 +1,10 @@
-# End-to-end boots under QEMU/KVM with OVMF (x86_64; also aarch64 and ia32
-# UEFI with QEMU's own edk2 builds). Each test builds a drive image with the
+# End-to-end boots under QEMU/KVM with OVMF (x86_64; also aarch64, 32-bit ARM
+# and ia32 UEFI with QEMU's own edk2 builds). Each test builds a drive image with the
 # host tool, boots it from an emulated USB stick and checks the serial
 # console. These need the `kvm` system feature, unless `tcg` is set: then
 # QEMU emulates the CPU in software (10-50x slower; fine for the small
-# payloads, too slow for real installers). aarch64 is always emulated.
+# payloads, too slow for real installers). ARM is always emulated, and so is a CPU model
+# asked for (`cpu`).
 {
   pkgs,
   lib ? pkgs.lib,
@@ -35,10 +36,14 @@ let
       espFat32 ? false,
       # Legacy BIOS (SeaBIOS) instead of UEFI.
       bios ? false,
-      # UEFI architecture: x86_64; aarch64 (virt machine, emulated CPU,
-      # QEMU's edk2 AAVMF); ia32 (QEMU's edk2 OVMF IA32, 32-bit firmware on
-      # the 64-bit machine).
+      # UEFI architecture: x86_64; aarch64 and arm (virt machine, emulated
+      # CPU, QEMU's edk2 AAVMF); ia32 (QEMU's edk2 OVMF IA32, 32-bit firmware
+      # on the 64-bit machine).
       arch ? "x86_64",
+      # A 32-bit x86 CPU model for legacy BIOS (emulated).
+      cpu ? null,
+      # Keys typed in the menu, once it shows (QEMU's names).
+      keys ? [ ],
       # Screen resolution the firmware picks, "WIDTHxHEIGHT" (default:
       # OVMF's 1280x800).
       display ? null,
@@ -50,12 +55,12 @@ let
       after ? "",
     }:
     let
-      aarch64 = arch == "aarch64";
-      emulated = tcg || aarch64;
+      isArm = arch == "aarch64" || arch == "arm";
+      emulated = tcg || isArm || cpu != null;
       edk2 = "${pkgs.qemu}/share/qemu";
       code =
-        if aarch64 then
-          "${edk2}/edk2-aarch64-code.fd"
+        if isArm then
+          "${edk2}/edk2-${arch}-code.fd"
         else if arch == "ia32" then
           "${edk2}/edk2-i386-code.fd"
         else if sbVars == null then
@@ -63,7 +68,7 @@ let
         else
           "${sb.ovmf}/FV/OVMF_CODE.fd";
       vars =
-        if aarch64 then
+        if isArm then
           "${edk2}/edk2-arm-vars.fd"
         else if arch == "ia32" then
           "${edk2}/edk2-i386-vars.fd"
@@ -71,10 +76,19 @@ let
           "${ovmf}/FV/OVMF_VARS.fd"
         else
           sbVars;
-      qemu = if aarch64 then "qemu-system-aarch64" else "qemu-system-x86_64";
+      qemu =
+        if isArm then
+          "qemu-system-${arch}"
+        else if cpu != null then
+          "qemu-system-i386"
+        else
+          "qemu-system-x86_64";
       # Secure Boot OVMF needs SMM, with the flash only writable from it.
       machine =
-        if aarch64 then
+        if arch == "arm" then
+          # Everything below 4 GiB: 32-bit firmware maps nothing else.
+          "-machine virt,highmem=off"
+        else if arch == "aarch64" then
           "-machine virt"
         else if sbVars == null then
           "-machine q35"
@@ -85,7 +99,14 @@ let
           ""
         else
           "-drive if=pflash,format=raw,unit=0,readonly=on,file=${code} -drive if=pflash,format=raw,unit=1,file=vars.fd";
-      accel = if emulated then "-accel tcg -cpu max" else "-enable-kvm -cpu host";
+      cpuModel =
+        if cpu != null then
+          cpu
+        else if arch == "arm" then
+          "cortex-a15"
+        else
+          "max";
+      accel = if emulated then "-accel tcg -cpu ${cpuModel}" else "-enable-kvm -cpu host";
       vga = lib.optionalString (display != null) (
         let
           wh = lib.splitString "x" display;
@@ -102,7 +123,7 @@ let
       {
         nativeBuildInputs = [
           cli
-          (if aarch64 then pkgs.qemu else pkgs.qemu_kvm)
+          (if isArm then pkgs.qemu else pkgs.qemu_kvm)
           pkgs.gnugrep
           pkgs.coreutils
           pkgs.gptfdisk
@@ -143,12 +164,32 @@ let
         }
         cp ${vars} vars.fd; chmod +w vars.fd
         touch serial.log
+        ${lib.optionalString (keys != [ ]) "mkfifo keys"}
         ${qemu} ${accel} ${machine} -m ${toString mem} -smp 2 ${vga} \
-          -display none -monitor none -serial file:serial.log -no-reboot \
+          -display none -monitor ${
+            if keys == [ ] then "none" else "stdio"
+          } -serial file:serial.log -no-reboot \
           ${fwArgs} \
           -device qemu-xhci -drive if=none,id=stick,format=raw,file=disk.img \
-          -device usb-storage,drive=stick,removable=on &
+          -device usb-storage,drive=stick,removable=on ${lib.optionalString (keys != [ ]) "< keys"} &
         qemu=$!
+        ${lib.optionalString (keys != [ ]) ''
+          (
+            trap "" PIPE
+            exec 3> keys
+            until grep -qa 'type to search' serial.log; do
+              kill -0 $qemu || exit 0
+              sleep 1
+            done
+            sleep 2
+            for k in ${lib.concatStringsSep " " keys}; do
+              echo "sendkey $k" >&3
+              sleep 1
+            done
+            # The monitor stays open until QEMU stops.
+            while kill -0 $qemu 2>/dev/null; do sleep 1; done
+          ) &
+        ''}
         # Stop early on success or on a terminal failure in the guest.
         for _ in $(seq 1 ${toString (if emulated then 1800 else 450)}); do
           kill -0 $qemu 2>/dev/null || break
@@ -279,6 +320,24 @@ let
   defaultChecks = ''
     multiboot logs disk.img -n 0 | tee $out/boot-log.txt
     grep 'timeout.* booting /isos/test.iso' $out/boot-log.txt > /dev/null
+    if grep 'booting /a/first.iso' $out/boot-log.txt; then exit 1; fi
+  '';
+  # Typed in the menu, which starts on /a/first.iso: "tst" is in this order
+  # in test.iso only; "x" matches nothing and is erased.
+  searchConfig.timeout = null;
+  searchKeys = [
+    "t"
+    "s"
+    "x"
+    "backspace"
+    "t"
+    "ret"
+  ];
+  searchChecks = ''
+    grep -q 'search: tsx_  (0 of 2' $out/serial.log
+    grep -q 'search: tst_  (1 of 2' $out/serial.log
+    multiboot logs disk.img -n 0 | tee $out/boot-log.txt
+    grep 'selected /isos/test.iso' $out/boot-log.txt > /dev/null
     if grep 'booting /a/first.iso' $out/boot-log.txt; then exit 1; fi
   '';
   # Read some seconds after the warning (see the wait loop).
@@ -424,6 +483,27 @@ in
     after = defaultChecks;
   };
 
+  # Typing in the menu searches the images' file names.
+  vm-search = mkTest {
+    name = "search";
+    iso = isos.payload;
+    config = searchConfig;
+    keys = searchKeys;
+    setup = defaultSetup isos.biosPayload;
+    expect = "MB-PAYLOAD-OK";
+    after = searchChecks;
+  };
+  vm-bios-search = mkTest {
+    name = "bios-search";
+    iso = isos.biosPayload;
+    bios = true;
+    config = searchConfig;
+    keys = searchKeys;
+    setup = defaultSetup isos.payload;
+    expect = "MB-BIOS-PAYLOAD-OK";
+    after = searchChecks;
+  };
+
   # A default that is not on the stick: the menu waits, whatever the
   # timeout, instead of booting another image.
   vm-default-missing = mkTest {
@@ -476,15 +556,24 @@ in
     '';
   };
 
-  # The other UEFI architectures: the menu built for aarch64 (AAVMF, on
-  # the emulated virt machine) and for ia32 (32-bit OVMF) finds the ISO and
-  # starts its loader for that architecture through the virtual CD.
+  # The other UEFI architectures: the menu built for aarch64 and 32-bit ARM
+  # (AAVMF, on the emulated virt machine) and for ia32 (32-bit OVMF) finds
+  # the ISO and starts its loader for that architecture through the virtual
+  # CD.
   vm-aa64-payload = mkTest {
     name = "aa64-payload";
     iso = isos.payloadAll;
     arch = "aarch64";
     expect = "MB-PAYLOAD-OK";
     after = archChecks "aarch64" "BOOTAA64";
+  };
+  vm-arm-payload = mkTest {
+    name = "arm-payload";
+    iso = isos.payloadAll;
+    arch = "arm";
+    mem = 1024;
+    expect = "MB-PAYLOAD-OK";
+    after = archChecks "arm" "BOOTARM";
   };
   vm-ia32-payload = mkTest {
     name = "ia32-payload";
@@ -580,7 +669,7 @@ in
     expect = "Verification failed|MokManager|Shim UEFI key management";
   };
 
-  # Legacy BIOS: stage 1 (MBR code) -> stage 2 (long mode, menu) -> the
+  # Legacy BIOS: stage 1 (MBR code) -> stage 2 (protected mode, menu) -> the
   # ISO's El Torito boot image, on drive 0xE0 emulated over the ISO file.
   vm-bios-payload = mkTest {
     name = "bios-payload";
@@ -608,6 +697,17 @@ in
       grep -q 'starting the El Torito floppy image (1440 KiB) as drive 0x00' $out/boot-log.txt ||
         { echo "boot log lacks the floppy image start"; exit 1; }
     '';
+  };
+
+  # Legacy BIOS on 32-bit CPUs: the first Pentium, without the instructions
+  # added since (CMOV, SSE...).
+  vm-bios-i586-payload = mkTest {
+    name = "bios-i586-payload";
+    iso = isos.biosPayload;
+    bios = true;
+    cpu = "pentium";
+    mem = 256;
+    expect = "MB-BIOS-PAYLOAD-OK";
   };
 
   vm-bios-mbr-payload = mkTest {

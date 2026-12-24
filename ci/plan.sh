@@ -60,6 +60,7 @@ inputs() {
   format) IN+=("nix:checks.$linux.fmt" "nix:checks.$linux.nixfmt") ;;
   lint)
     IN+=("nix:checks.$linux.clippy" "nix:checks.$linux.clippy-uefi"
+      "nix:checks.$linux.clippy-uefi-arm"
       "nix:checks.$linux.clippy-bios" "nix:checks.$linux.lint-scripts") ;;
   build)
     IN+=("nix:packages.$linux.cli" "nix:packages.$linux.efiAll"
@@ -73,6 +74,7 @@ inputs() {
     IN+=("nix:checks.$linux.coverage-combined" git:ci/coverage-combined.sh git:ci/coverage.sh
       git:ci/e2e/cli.sh "${testdata[@]}") ;;
   oracles) IN+=("nix:checks.$linux.oracles") ;;
+  cli-arches) IN+=("nix:checks.$linux.static-cli" "nix:checks.$linux.windows-cli") ;;
   power-loss) HEAVY_UNIT=1 IN+=("nix:checks.$linux.power-loss") ;;
   vm-*)
     # The longest boot test (~25 minutes).
@@ -81,12 +83,18 @@ inputs() {
   e2e-linux)
     IN+=(git:ci/e2e git:.github/workflows/e2e.yml "nix:packages.$linux.cli-static"
       "nix:packages.$linux.ovmf" "${testdata[@]}" release:latest) ;;
+  e2e-linux-arm)
+    IN+=(git:ci/e2e git:.github/workflows/e2e.yml "nix:packages.$linux.cli-static-aarch64"
+      "${testdata[@]}") ;;
   e2e-macos)
     IN+=(git:ci/e2e git:.github/workflows/e2e.yml "${rust[@]}"
       "nix:packages.$linux.efiAll" "${testdata[@]}") ;;
   e2e-windows)
     IN+=(git:ci/e2e git:.github/workflows/e2e.yml "${rust[@]}"
-      "nix:packages.$linux.cli-windows" "${testdata[@]}") ;;
+      "nix:packages.$linux.cli-windows" "nix:packages.$linux.cli-windows-x86" "${testdata[@]}") ;;
+  e2e-windows-arm)
+    IN+=(git:ci/e2e git:.github/workflows/e2e.yml "nix:packages.$linux.cli-windows-arm64"
+      "${testdata[@]}") ;;
   macos-nix)
     # Built from source on macOS (no binary cache for it outside releases).
     HEAVY_UNIT=1

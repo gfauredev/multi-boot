@@ -4,9 +4,11 @@
 # a VHD as \\.\PhysicalDriveN), with ci/e2e/cli.sh and ci/e2e/cli.ps1;
 # the host crates' unit tests on macOS and Windows; the macOS universal
 # binary (Apple silicon + Intel); the Flatpak bundle (with Secure Boot
-# test bundle); the upgrade from the latest release: installed with its
-# binary, updated with this one, then booted (ci/e2e/boot.sh); and (when
-# heavy=1) the Nix package and development shell for macOS (Apple silicon).
+# test bundle); the binaries for Linux and Windows on 64-bit ARM machines,
+# and the 32-bit x86 one on Windows; the upgrade from the latest release:
+# installed with its binary, updated with this one, then booted
+# (ci/e2e/boot.sh); and (when heavy=1) the Nix package and development shell
+# for macOS (Apple silicon).
 # Each job runs only if its inputs changed since it last passed (ci/plan.sh).
 on:
   workflow_call:
@@ -45,25 +47,30 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           HEAVY: ${{ inputs.heavy }}
           FORCE: ${{ inputs.force }}
-        run: ci/plan.sh e2e-linux e2e-macos e2e-windows macos-nix flatpak
+        run: ci/plan.sh e2e-linux e2e-linux-arm e2e-macos e2e-windows e2e-windows-arm macos-nix flatpak
       - name: Build
         if: steps.plan.outputs.units != '[]'
         env:
           RUN_LINUX: ${{ fromJSON(steps.plan.outputs.run)['e2e-linux'] }}
+          RUN_LINUX_ARM: ${{ fromJSON(steps.plan.outputs.run)['e2e-linux-arm'] }}
           RUN_MACOS: ${{ fromJSON(steps.plan.outputs.run)['e2e-macos'] }}
           RUN_WINDOWS: ${{ fromJSON(steps.plan.outputs.run)['e2e-windows'] }}
+          RUN_WINDOWS_ARM: ${{ fromJSON(steps.plan.outputs.run)['e2e-windows-arm'] }}
           RUN_FLATPAK: ${{ fromJSON(steps.plan.outputs.run)['flatpak'] }}
         run: |
           set -euo pipefail
-          mkdir -p testdata
-          if [ "$RUN_LINUX" = true ] || [ "$RUN_WINDOWS" = true ] || [ "$RUN_FLATPAK" = true ]; then
-            mkdir -p bin
-            if [ "$RUN_LINUX" = true ] || [ "$RUN_FLATPAK" = true ]; then
-              install -m755 "$(nix build --no-link --print-out-paths .#cli-static)/bin/multiboot" bin/multiboot
-            fi
-            [ "$RUN_WINDOWS" != true ] || install -m644 "$(nix build --no-link --print-out-paths .#cli-windows)/bin/multiboot.exe" bin/multiboot.exe
-            chmod -R u+w bin
+          mkdir -p testdata bin
+          # PACKAGE FILE
+          binary() { install -m755 "$(nix build --no-link --print-out-paths ".#$1")/bin/$2" "bin/$3"; }
+          if [ "$RUN_LINUX" = true ] || [ "$RUN_FLATPAK" = true ]; then
+            binary cli-static multiboot multiboot
           fi
+          [ "$RUN_LINUX_ARM" != true ] || binary cli-static-aarch64 multiboot multiboot-aarch64
+          if [ "$RUN_WINDOWS" = true ]; then
+            binary cli-windows multiboot.exe multiboot.exe
+            binary cli-windows-x86 multiboot.exe multiboot-x86.exe
+          fi
+          [ "$RUN_WINDOWS_ARM" != true ] || binary cli-windows-arm64 multiboot.exe multiboot-arm64.exe
           if [ "$RUN_MACOS" = true ]; then
             mkdir -p payloads
             cp -r "$(nix build --no-link --print-out-paths .#efiAll)"/. payloads/
@@ -75,10 +82,12 @@ jobs:
           cp -r "$(nix build --no-link --print-out-paths .#sb-test-bundle)" testdata/secure-boot
           chmod -R u+w testdata
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: fromJSON(steps.plan.outputs.run)['e2e-linux'] || fromJSON(steps.plan.outputs.run)['e2e-windows'] || fromJSON(steps.plan.outputs.run)['flatpak']
+        if: steps.plan.outputs.units != '[]'
         with:
           name: e2e-bin
           path: bin
+          # None built (macOS only).
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: fromJSON(steps.plan.outputs.run)['e2e-macos']
         with:
@@ -155,6 +164,30 @@ jobs:
       - uses: ./.github/actions/passed
         with:
           key: ${{ fromJSON(needs.build.outputs.keys)['e2e-linux'] }}
+
+  linux-arm:
+    name: Linux (ARM)
+    needs: build
+    if: fromJSON(needs.build.outputs.run)['e2e-linux-arm']
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-bin
+          path: bin
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-testdata
+          path: testdata
+      - run: chmod +x bin/multiboot-aarch64
+      - name: Image files
+        run: ci/run.sh e2e-linux-arm-file ci/e2e/cli.sh bin/multiboot-aarch64 testdata file
+      - name: Loop device
+        run: ci/run.sh e2e-linux-arm-device ci/e2e/cli.sh bin/multiboot-aarch64 testdata device
+      - uses: ./.github/actions/passed
+        with:
+          key: ${{ fromJSON(needs.build.outputs.keys)['e2e-linux-arm'] }}
 
   flatpak:
     name: Flatpak
@@ -262,8 +295,8 @@ jobs:
         run: |
           ci/run.sh macos-nix-build nix build -L .#default .#efiAll
           ./result/bin/multiboot --version
-          # Every boot binary, the Windows helper included (cross-built).
-          ls -l result-1/BOOTX64.EFI result-1/bios result-1/windows/mbwin-x64.exe
+          # Every boot binary, the Windows helpers included (cross-built).
+          ls -l result-1/BOOT{X64,IA32,AA64,ARM}.EFI result-1/bios result-1/windows/mbwin-{x64,x86,arm64}.exe
       - name: Development shell
         run: ci/run.sh macos-nix-shell nix develop -c sh -c 'cargo --version && qemu-system-x86_64 --version && xorriso -version | head -n 1'
       - name: Image files
@@ -299,8 +332,38 @@ jobs:
           cargo test --locked -p mb-cli -p mb-blockdev
       - name: Image files
         run: ci/e2e/cli.ps1 -Mb bin/multiboot.exe -TestData testdata -Mode file
+      - name: Image files (32-bit program)
+        run: ci/e2e/cli.ps1 -Mb bin/multiboot-x86.exe -TestData testdata -Mode file
       - name: Disk (\\.\PhysicalDriveN)
         run: ci/e2e/cli.ps1 -Mb bin/multiboot.exe -TestData testdata -Mode device
+      - name: Disk (\\.\PhysicalDriveN, 32-bit program)
+        run: ci/e2e/cli.ps1 -Mb bin/multiboot-x86.exe -TestData testdata -Mode device
       - uses: ./.github/actions/passed
         with:
           key: ${{ fromJSON(needs.build.outputs.keys)['e2e-windows'] }}
+
+  windows-arm:
+    name: Windows (ARM)
+    needs: build
+    if: fromJSON(needs.build.outputs.run)['e2e-windows-arm']
+    runs-on: windows-11-arm
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-bin
+          path: bin
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-testdata
+          path: testdata
+      - name: Image files
+        run: ci/e2e/cli.ps1 -Mb bin/multiboot-arm64.exe -TestData testdata -Mode file
+      - name: Disk (\\.\PhysicalDriveN)
+        run: ci/e2e/cli.ps1 -Mb bin/multiboot-arm64.exe -TestData testdata -Mode device
+      - uses: ./.github/actions/passed
+        with:
+          key: ${{ fromJSON(needs.build.outputs.keys)['e2e-windows-arm'] }}

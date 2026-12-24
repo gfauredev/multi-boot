@@ -12,8 +12,9 @@
 # pushes the Linux and macOS Nix builds to gfauredev.cachix.org.
 #
 # Release assets:
-# - Linux: static binary and Flatpak bundle;
-# - Windows: multiboot.exe (x86_64, cross-built with Nix);
+# - Linux: static binaries (x86_64, i586, aarch64, armv6) and Flatpak
+#   bundles (x86_64, aarch64);
+# - Windows: multiboot.exe (x86_64, i686, aarch64; cross-built with Nix);
 # - macOS: universal binary (Apple silicon and Intel);
 # - Secure Boot bundle when MB_SB_KEY and MB_SB_CERT secrets are set;
 # - SHA256SUMS.
@@ -78,9 +79,14 @@ jobs:
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          install -m755 "$cli/bin/multiboot" "assets/multiboot-$version-x86_64-linux"
-          win=$(nix build --no-link --print-out-paths .#cli-windows)
-          install -m644 "$win/bin/multiboot.exe" "assets/multiboot-$version-x86_64-windows.exe"
+          for arch in x86_64 i586 aarch64 armv6; do
+            cli=$(nix build --no-link --print-out-paths ".#cli-static-$arch")
+            install -m755 "$cli/bin/multiboot" "assets/multiboot-$version-$arch-linux"
+          done
+          for p in cli-windows:x86_64 cli-windows-x86:i686 cli-windows-arm64:aarch64; do
+            win=$(nix build --no-link --print-out-paths ".#${p%:*}")
+            install -m644 "$win/bin/multiboot.exe" "assets/multiboot-$version-${p#*:}-windows.exe"
+          done
           # Embedded EFI/BIOS/Windows payloads for the macOS build.
           cp -r "$(nix build --no-link --print-out-paths .#efiAll)"/. payloads/
           chmod -R u+w payloads
@@ -108,6 +114,16 @@ jobs:
           )
           nix run .#sign-bundle -- "$keys/key.pem" "$keys/cert.pem" packaging/flatpak/dist/share/multiboot/secure-boot
           (cd packaging/flatpak/dist/share/multiboot && zip -qr "$GITHUB_WORKSPACE/assets/multiboot-$VERSION-secure-boot.zip" secure-boot)
+      # What the ARM Flatpak holds: flatpak-builder builds natively only.
+      - name: Contents of the ARM Flatpak
+        run: |
+          mkdir -p dist-aarch64
+          cp -r packaging/flatpak/dist dist-aarch64/
+          cp "assets/multiboot-$VERSION-aarch64-linux" dist-aarch64/dist/bin/multiboot
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flatpak-aarch64
+          path: dist-aarch64
       - name: Build the Flatpak
         run: |
           set -euo pipefail
@@ -121,6 +137,36 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: assets-linux
+          path: assets
+
+  flatpak-arm:
+    name: build the ARM Flatpak
+    needs: linux
+    runs-on: ubuntu-24.04-arm
+    env:
+      VERSION: ${{ needs.linux.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: flatpak-aarch64
+          path: packaging/flatpak
+      - name: Build the Flatpak
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -yq flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          mkdir -p assets
+          cd packaging/flatpak
+          # Artifacts do not keep the executable bit.
+          chmod +x dist/bin/multiboot
+          flatpak-builder --user --install-deps-from=flathub --force-clean --repo=repo build io.github.gfauredev.multiboot.yml
+          flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+            repo "$GITHUB_WORKSPACE/assets/multiboot-$VERSION-aarch64.flatpak" io.github.gfauredev.multiboot
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: assets-flatpak-arm
           path: assets
 
   macos:
@@ -155,7 +201,7 @@ jobs:
 
   publish:
     name: publish release
-    needs: [linux, macos]
+    needs: [linux, flatpak-arm, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -194,8 +240,8 @@ jobs:
             while read -r old; do gh api -X DELETE "repos/$repo/releases/$old"; done
           notes="multiboot $VERSION, commit $sha.
 
-          - Linux: \`multiboot-$VERSION-x86_64-linux\` (static), or the Flatpak: \`flatpak install --user multiboot-$VERSION-x86_64.flatpak\`, then \`flatpak run io.github.gfauredev.multiboot --help\`.
-          - Windows: \`multiboot-$VERSION-x86_64-windows.exe\`, from an administrator terminal; disks are \`\\\\.\\PhysicalDriveN\` (\`Get-Disk\`).
+          - Linux: \`multiboot-$VERSION-ARCH-linux\` (static; \`uname -m\` tells the architecture: \`x86_64\`, \`aarch64\`, \`i586\` for \`i586\` and \`i686\`, \`armv6\` for \`armv6l\` and \`armv7l\`), or the Flatpak: \`flatpak install --user multiboot-$VERSION-x86_64.flatpak\` (or \`aarch64\`), then \`flatpak run io.github.gfauredev.multiboot --help\`.
+          - Windows: \`multiboot-$VERSION-x86_64-windows.exe\` (\`aarch64\` on ARM, \`i686\` for 32-bit Windows), from an administrator terminal; disks are \`\\\\.\\PhysicalDriveN\` (\`Get-Disk\`).
           - macOS (Apple silicon and Intel): \`multiboot-$VERSION-macos\`, with \`sudo\`; disks are \`/dev/diskN\` (\`diskutil list\`). Downloaded with a browser, first run \`xattr -d com.apple.quarantine multiboot-$VERSION-macos\`.
           - Check downloads with \`sha256sum -c SHA256SUMS --ignore-missing\`.
 
