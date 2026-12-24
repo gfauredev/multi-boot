@@ -51,6 +51,17 @@ function Has([string] $text, [string[]] $patterns) {
         if ($text -notmatch "(?m)$p") { Fail "output lacks /$p/" }
     }
 }
+# The architecture an .exe is built for (its PE header), as multiboot names it.
+function Arch([string] $exe) {
+    $b = [IO.File]::ReadAllBytes($exe)
+    $machine = [BitConverter]::ToUInt16($b, [BitConverter]::ToInt32($b, 0x3c) + 4)
+    switch ($machine) {
+        0x014c { return 'x86' }
+        0x8664 { return 'x86_64' }
+        0xaa64 { return 'aarch64' }
+        default { Fail ('{0}: unknown PE machine {1:x4}' -f $exe, $machine) }
+    }
+}
 function Blank([string] $name, [int] $mib) {
     $p = Join-Path $Work $name
     $f = [IO.File]::Create($p)
@@ -134,7 +145,7 @@ function FileMode {
     Step 'logs'
     $logs = Mb logs $img -n 0
     Has $logs @('\(host: install\)', '\(host: add\)', '\(host: put\)', '\(host: rm\)', '\(host: persistence\)')
-    if ($IsWindows) { Has $logs @('host: windows x86_64') }
+    if ($IsWindows) { Has $logs @("host: windows $(Arch $Mb),") }
     Mb logs $img --clear | Out-Null
     $logs = Mb logs $img -n 0
     if ($logs -match '\(host: add\)') { Fail 'logs --clear kept the log' }
