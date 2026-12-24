@@ -242,8 +242,9 @@ ci/version.sh bump           # or: bump major|minor|patch, set 1.2.0
 ```
 
 Without a level, `bump` raises the last SemVer tag's version as the
-[Conventional Commits] since then ask: major for a breaking change (`feat!:`,
-`BREAKING CHANGE:`), minor for a `feat:`, patch otherwise.
+[Conventional Commits] since then ask: major for a breaking change in a commit of
+any type (`!` before the colon, as in `chore!:`, or a `BREAKING CHANGE:` line),
+minor for a `feat:`, patch otherwise.
 
 Commands chain, stopping at the first failure: `ci/version.sh bump cmt tag`
 bumps, commits and tags. Push the tag only once its commit is on `main`: the

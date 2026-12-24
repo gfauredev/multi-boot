@@ -16,8 +16,9 @@
 #                                 without a level: the last SemVer tag's
 #                                 version, raised as the commits since ask
 #                                 (Conventional Commits): major for a
-#                                 breaking change (`type!:`, BREAKING
-#                                 CHANGE:), minor for `feat:`, else patch
+#                                 breaking change in a commit of any type
+#                                 (`!:`, or a BREAKING CHANGE: line), minor
+#                                 for `feat:`, else patch
 #   ci/version.sh commit|cmt      commit the version files
 #   ci/version.sh tag             create annotated tag vX.Y.Z
 #   ci/version.sh --self-test
@@ -155,7 +156,9 @@ level_since() {
     echo "bump: no commit since $1" >&2
     return 1
   }
-  if grep -qE '^[[:alnum:]_-]+(\([^()]+\))?!: ' <<<"$subjects" ||
+  # Whatever comes before the `!`: this repository's types are often areas
+  # (`nix, ci!: ...`).
+  if grep -qE '^[^:()]+(\([^()]+\))?!: ' <<<"$subjects" ||
     grep -qE '^BREAKING[ -]CHANGE: ' <<<"$bodies"; then
     echo major
   elif grep -qiE '^feat(\([^()]+\))?: ' <<<"$subjects"; then
@@ -269,7 +272,13 @@ self_test() {
   t 0.3.1 0.4.0 "fix: a" "feat: b" "chore: c"
   t 0.3.1 0.4.0 "feat(menu): a"
   t 1.2.3 2.0.0 "feat: a" "fix(cli)!: b" "fix: c"
-  t 0.3.1 1.0.0 "refactor!: a"
+  for f in refactor chore docs 'ci(vm)' 'nix, ci' flake.lock; do
+    t 0.3.1 1.0.0 "feat: a" "$f!: b" "fix: c"
+  done
+  for f in 'chore: a' 'docs(readme): a' 'nix, ci: a' 'No type at all'; do
+    t 1.2.3 2.0.0 "$f"$'\n\nWhy.\n\nBREAKING CHANGE: b' "fix: c"
+  done
+  t 0.3.1 0.3.2 "fix: it works!" "docs: say hello!: b"
   t 1.2.3 2.0.0 $'fix: a\n\nWhy.\n\nBREAKING CHANGE: b'
   t 1.2.3 2.0.0 $'fix: a\n\nBREAKING-CHANGE: b'
   t 1.2.3 1.2.4 $'fix: a\n\nNot a breaking change: b, nor feat!: c'
