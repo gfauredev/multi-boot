@@ -407,6 +407,7 @@ in
           nativeBuildInputs = [
             pkgs.shellcheck
             pkgs.actionlint
+            pkgs.gitMinimal
             pkgs.powershell
           ];
           src = lib.fileset.toSource {
@@ -436,6 +437,7 @@ in
             exit 1
           fi
           bash ci/release-prune.sh --self-test
+          bash ci/version.sh --self-test
           touch $out
         '';
     # Unit test line coverage of the host crates (cargo-llvm-cov): an LCOV

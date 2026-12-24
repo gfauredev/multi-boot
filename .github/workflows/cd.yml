@@ -1,7 +1,7 @@
 # Continuous delivery: builds and publishes a release for every pushed
 # SemVer tag vX.Y.Z (vX.Y.Z-PRE: a pre-release) on the default branch
 # naming Cargo.toml's version:
-#   1. bump version in a PR (`ci/version.sh bump minor` or `set X.Y.Z`) and
+#   1. bump version in a PR (`ci/version.sh bump` or `set X.Y.Z`) and
 #      merge into main once CI passes;
 #   2. tag main and push (`git tag vX.Y.Z && git push origin vX.Y.Z`).
 #

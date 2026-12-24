@@ -238,10 +238,14 @@ ci/local.sh results       # what passed, what failed, where the logs are
 Bump the version in a pull request and merge it into `main` once CI passes:
 
 ```bash
-ci/version.sh bump minor     # or: ci/version.sh set 1.2.0 check
+ci/version.sh bump           # or: bump major|minor|patch, set 1.2.0
 ```
 
-Commands chain, stopping at the first failure: `ci/version.sh bump patch cmt tag`
+Without a level, `bump` raises the last SemVer tag's version as the
+[Conventional Commits] since then ask: major for a breaking change (`feat!:`,
+`BREAKING CHANGE:`), minor for a `feat:`, patch otherwise.
+
+Commands chain, stopping at the first failure: `ci/version.sh bump cmt tag`
 bumps, commits and tags. Push the tag only once its commit is on `main`: the
 release workflow refuses it otherwise.
 

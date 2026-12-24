@@ -12,11 +12,17 @@
 #   ci/version.sh set X.Y.Z[-PRE] set it everywhere (then commit, and tag vX.Y.Z)
 #   ci/version.sh check [TAG]     fail unless every copy agrees (and TAG, a
 #                                 SemVer tag such as v1.2.3, names it)
-#   ci/version.sh bump major|minor|patch
+#   ci/version.sh bump [major|minor|patch]
+#                                 without a level: the last SemVer tag's
+#                                 version, raised as the commits since ask
+#                                 (Conventional Commits): major for a
+#                                 breaking change (`type!:`, BREAKING
+#                                 CHANGE:), minor for `feat:`, else patch
 #   ci/version.sh commit|cmt      commit the version files
 #   ci/version.sh tag             create annotated tag vX.Y.Z
+#   ci/version.sh --self-test
 # Commands chain, run in order, stopping at the first failure:
-#   ci/version.sh bump patch cmt tag
+#   ci/version.sh bump cmt tag
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 version_files=(
@@ -125,6 +131,74 @@ bump() {
   esac
 }
 
+# The highest SemVer tag among HEAD and its ancestors (a pre-release comes
+# before its release).
+last_tag() {
+  local tags t
+  tags=$(git -C "$repo" -c versionsort.suffix=- tag --merged HEAD --sort=-v:refname --list 'v*')
+  while read -r t; do
+    if [[ ${t#v} =~ $semver_re ]]; then
+      echo "$t"
+      return
+    fi
+  done <<<"$tags"
+  echo "bump: no SemVer tag in HEAD's history (git fetch --tags?): say major, minor or patch" >&2
+  return 1
+}
+
+# What the commits since tag $1 ask for: major, minor or patch.
+level_since() {
+  local subjects bodies
+  subjects=$(git -C "$repo" log --format=%s "$1..HEAD") || return 1
+  bodies=$(git -C "$repo" log --format=%b "$1..HEAD") || return 1
+  [ -n "$subjects" ] || {
+    echo "bump: no commit since $1" >&2
+    return 1
+  }
+  if grep -qE '^[[:alnum:]_-]+(\([^()]+\))?!: ' <<<"$subjects" ||
+    grep -qE '^BREAKING[ -]CHANGE: ' <<<"$bodies"; then
+    echo major
+  elif grep -qiE '^feat(\([^()]+\))?: ' <<<"$subjects"; then
+    echo minor
+  else
+    echo patch
+  fi
+}
+
+# The version after the last tag, by the commits since. Relative to the tag,
+# not to Cargo.toml: a second run changes nothing.
+auto_bump() {
+  local tag level v core new major minor patch cmajor cminor cpatch
+  # `set -e` does not reach into $(...).
+  tag=$(last_tag) || return 1
+  level=$(level_since "$tag") || return 1
+  v=${tag#v}
+  core=${v%%-*}
+  IFS=. read -r major minor patch <<<"$core"
+  case $level in
+  major) new=$((major + 1)).0.0 ;;
+  minor) new=$major.$((minor + 1)).0 ;;
+  patch) new=$major.$minor.$((patch + 1)) ;;
+  esac
+  # A pre-release is followed by its release, if that is enough of a change.
+  if [ "$v" != "$core" ]; then
+    case $level:$minor.$patch in
+    major:0.0 | minor:*.0 | patch:*) new=$core ;;
+    esac
+  fi
+  # Never back from a higher version, set by hand and not tagged yet.
+  v=$(current)
+  IFS=. read -r major minor patch <<<"$new"
+  IFS=. read -r cmajor cminor cpatch <<<"${v%%-*}"
+  if ((cmajor > major || (cmajor == major && (cminor > minor || (cminor == minor && cpatch > patch))))); then
+    echo "bump: $level since $tag gives $new: keeping $v, which is higher" >&2
+    new=$v
+  else
+    echo "bump: $level since $tag" >&2
+  fi
+  echo "$new"
+}
+
 commit_version() {
   local v
   v=$(current)
@@ -155,8 +229,82 @@ usage() {
   exit 2
 }
 
+# In a repository of its own, with a copy of this script.
+self_test() {
+  local tmp f
+  tmp=$(mktemp -d)
+  # shellcheck disable=SC2064 # expanded now: $tmp is local
+  trap "rm -rf '$tmp'" EXIT
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@localhost GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@localhost
+  mkdir -p "$tmp/ci" "$tmp/fuzz" "$(dirname "$tmp/${version_files[3]}")"
+  cp "$0" "$tmp/ci/version.sh"
+  printf '[workspace.package]\nversion = "0.0.0"\n' >"$tmp/Cargo.toml"
+  for f in "${locks[@]}"; do printf '[[package]]\nname = "a"\nversion = "0.0.0"\n' >"$tmp/$f"; done
+  printf '<component>\n  <releases>\n    <release version="0.0.0"/>\n  </releases>\n</component>\n' >"$tmp/${version_files[3]}"
+  git -C "$tmp" init -q
+  git -C "$tmp" add .
+  git -C "$tmp" commit -qm init
+
+  run() { bash "$tmp/ci/version.sh" "$@" >"$tmp/.git/out" 2>&1; }
+  # START WANT MESSAGE...: tagged vSTART, then these commits, `bump` gives WANT.
+  t() {
+    local start=$1 want=$2 got m
+    shift 2
+    git -C "$tmp" checkout -qf --detach "$(git -C "$tmp" rev-list --max-parents=0 HEAD)"
+    git -C "$tmp" tag -l | xargs -r git -C "$tmp" tag -d >/dev/null
+    run set "$start" cmt tag || fail "set $start cmt tag"
+    for m; do git -C "$tmp" commit -q --allow-empty -m "$m"; done
+    run bump || fail "bump from $start"
+    got=$(run && cat "$tmp/.git/out")
+    [ "$got" = "$want" ] || fail "$start, then $(printf '"%s" ' "$@"): $got, not $want"
+  }
+  fail() {
+    echo "version: self-test failed: $1" >&2
+    cat "$tmp/.git/out" >&2
+    exit 1
+  }
+
+  t 0.3.1 0.3.2 "fix: a" "menus: b" "feature: not a type" "docs: about feat: c"
+  t 0.3.1 0.4.0 "fix: a" "feat: b" "chore: c"
+  t 0.3.1 0.4.0 "feat(menu): a"
+  t 1.2.3 2.0.0 "feat: a" "fix(cli)!: b" "fix: c"
+  t 0.3.1 1.0.0 "refactor!: a"
+  t 1.2.3 2.0.0 $'fix: a\n\nWhy.\n\nBREAKING CHANGE: b'
+  t 1.2.3 2.0.0 $'fix: a\n\nBREAKING-CHANGE: b'
+  t 1.2.3 1.2.4 $'fix: a\n\nNot a breaking change: b, nor feat!: c'
+  # Pre-releases, and numbers that do not sort as text.
+  t 1.3.0-rc.1 1.3.0 "feat: a"
+  t 1.3.0-rc.1 2.0.0 "feat!: a"
+  t 2.0.0-rc.1 2.0.0 "feat!: a"
+  t 1.3.1-rc.1 1.3.1 "fix: a"
+  t 1.3.1-rc.1 1.4.0 "feat: a"
+  t 0.9.0 0.10.0 "feat: a"
+  # Older than v0.9.0, not versions, or not in HEAD's history: ignored.
+  for f in v0.9.0-rc.1 not-a-version v7; do git -C "$tmp" tag "$f" v0.9.0; done
+  git -C "$tmp" tag v8.0.0 "$(git -C "$tmp" commit-tree -m other "HEAD^{tree}")"
+  # Twice, committed or not: the same version.
+  run set 0.9.0 bump cmt || fail "set 0.9.0 bump cmt"
+  run bump && [ "$(run && cat "$tmp/.git/out")" = 0.10.0 ] || fail "second bump"
+  # An explicit level counts from Cargo.toml; a higher version is kept.
+  run bump minor bump && [ "$(run && cat "$tmp/.git/out")" = 0.11.0 ] || fail "bump minor bump"
+  run bump cmt tag || fail "bump cmt tag"
+  # Nothing to release: the chain stops there.
+  run bump cmt tag && fail "bump without a commit"
+  grep -q 'no commit since v0.11.0' "$tmp/.git/out" || fail "bump without a commit: message"
+  run bump huge && fail "bump huge"
+  git -C "$tmp" tag -l | xargs git -C "$tmp" tag -d >/dev/null
+  run bump && fail "bump without a tag"
+  grep -q 'no SemVer tag' "$tmp/.git/out" || fail "bump without a tag: message"
+  echo "version: self-test passed"
+}
+
 [ -n "${1:-}" ] || {
   current
+  exit
+}
+[ "$1" != --self-test ] || {
+  self_test
   exit
 }
 
@@ -174,10 +322,14 @@ while [ $# -gt 0 ]; do
     ;;
   bump)
     case ${1:-} in
-    major | minor | patch) arg=$1 ;;
-    *) usage "bump: not major, minor or patch: ${1:-(none)}" ;;
+    major | minor | patch)
+      arg=$1
+      shift
+      ;;
+    # The level is optional: a command name here is the next step.
+    "" | set | check | bump | commit | cmt | tag) ;;
+    *) usage "bump: not major, minor or patch: $1" ;;
     esac
-    shift
     ;;
   check)
     # TAG is optional: a command name here is the next step.
@@ -200,7 +352,11 @@ for ((i = 0; i < ${#steps[@]}; i += 2)); do
   case ${steps[i]} in
   set) set_version "$arg" ;;
   check) check "$arg" ;;
-  bump) set_version "$(bump "$arg")" ;;
+  bump)
+    # An assignment of its own: a failure stops here.
+    if [ -n "$arg" ]; then new=$(bump "$arg"); else new=$(auto_bump); fi
+    set_version "$new"
+    ;;
   commit | cmt) commit_version ;;
   tag) tag_version ;;
   esac
