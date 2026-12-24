@@ -28,6 +28,8 @@ pub const BOOT_FILE: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
 pub const BOOT_FILE: &str = "\\EFI\\BOOT\\BOOTAA64.EFI";
 #[cfg(target_arch = "x86")]
 pub const BOOT_FILE: &str = "\\EFI\\BOOT\\BOOTIA32.EFI";
+#[cfg(target_arch = "arm")]
+pub const BOOT_FILE: &str = "\\EFI\\BOOT\\BOOTARM.EFI";
 
 /// Raw memory owned by a [`RamDisk`], viewed as a byte buffer.
 struct RawBuf(*mut u8, usize);

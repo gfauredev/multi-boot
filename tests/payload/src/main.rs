@@ -13,6 +13,7 @@
 extern crate alloc;
 
 use alloc::vec;
+use mb_armefi as _;
 use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
 use uefi::prelude::*;
 use uefi::println;

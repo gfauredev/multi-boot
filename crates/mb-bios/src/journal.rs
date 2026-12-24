@@ -19,7 +19,7 @@ struct State {
 }
 
 struct Global(UnsafeCell<State>);
-// SAFETY: single-threaded loader, no interrupts in long mode.
+// SAFETY: single-threaded loader, no interrupts in protected mode.
 unsafe impl Sync for Global {}
 
 static STATE: Global = Global(UnsafeCell::new(State {

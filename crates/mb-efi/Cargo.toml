@@ -12,6 +12,7 @@ test = false
 bench = false
 
 [dependencies]
+mb-armefi.workspace = true
 mb-blockdev.workspace = true
 mb-gpt.workspace = true
 mb-exfat.workspace = true

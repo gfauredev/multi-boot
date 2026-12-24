@@ -20,7 +20,7 @@ use crate::disk::BiosDisk;
 /// Drive number of the emulated CD-ROM.
 pub const CD_DRIVE: u8 = 0xe0;
 const STAGING: usize = 0x60000;
-/// Interrupt vector borrowed to enter the hook's launcher from long mode.
+/// Interrupt vector borrowed to enter the hook's launcher from protected mode.
 const LAUNCH_VECTOR: u8 = 0x66;
 
 unsafe extern "C" {
@@ -57,9 +57,9 @@ unsafe extern "C" {
     static hook_ovl_data: u8;
 }
 
-/// Overlay sectors the hook can hold above the long-mode stack (`0x90000`).
+/// Overlay sectors the hook can hold above the protected-mode stack (`0x90000`).
 const MAX_OVERLAY: usize = 24;
-/// Top of the long-mode stack (`link.ld`); the resident hook must stay above it.
+/// Top of the protected-mode stack (`link.ld`); the resident hook must stay above it.
 const HOOK_FLOOR: usize = 0x90000;
 
 macro_rules! sym {

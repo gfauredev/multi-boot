@@ -6,7 +6,7 @@ use core::ptr::NonNull;
 use linked_list_allocator::Heap;
 
 struct Global(UnsafeCell<Heap>);
-// SAFETY: single-threaded loader without interrupts in long mode.
+// SAFETY: single-threaded loader without interrupts in protected mode.
 unsafe impl Sync for Global {}
 
 #[global_allocator]

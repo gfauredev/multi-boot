@@ -29,6 +29,9 @@ mod report;
 mod secureboot;
 mod vblk;
 
+// Header and start-up code of the 32-bit ARM build (empty for the others).
+use mb_armefi as _;
+
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -70,6 +73,8 @@ pub const ARCH: &str = "x86_64";
 pub const ARCH: &str = "aarch64";
 #[cfg(target_arch = "x86")]
 pub const ARCH: &str = "ia32";
+#[cfg(target_arch = "arm")]
+pub const ARCH: &str = "arm";
 
 /// PE machine type of this build, which `.efi` images must match.
 #[cfg(target_arch = "x86_64")]
@@ -78,6 +83,8 @@ const EFI_MACHINE: u16 = mb_image::content::MACHINE_X64;
 const EFI_MACHINE: u16 = mb_image::content::MACHINE_AA64;
 #[cfg(target_arch = "x86")]
 const EFI_MACHINE: u16 = mb_image::content::MACHINE_IA32;
+#[cfg(target_arch = "arm")]
+const EFI_MACHINE: u16 = mb_image::content::MACHINE_ARM;
 
 #[entry]
 fn main() -> Status {

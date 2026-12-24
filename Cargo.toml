@@ -14,6 +14,7 @@ members = [
     "crates/mb-cli",
     "crates/mb-efi",
     "crates/mb-bios",
+    "crates/mb-armefi",
     "crates/mb-winhelper",
     "tests/payload",
 ]
@@ -43,6 +44,7 @@ repository = "https://github.com/gfauredev/multi-boot"
 rust-version = "1.97"
 
 [workspace.dependencies]
+mb-armefi = { path = "crates/mb-armefi" }
 mb-blockdev = { path = "crates/mb-blockdev" }
 mb-gpt = { path = "crates/mb-gpt" }
 mb-exfat = { path = "crates/mb-exfat" }

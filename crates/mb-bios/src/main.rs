@@ -4,8 +4,9 @@
 //! partition window.
 //!
 //! Boot path: MBR code (stage 1, `asm.rs`) loads this program from the
-//! sectors before the first partition; it switches to long mode and calls
-//! the BIOS through a real-mode trampoline.
+//! sectors before the first partition; it switches to 32-bit protected mode
+//! (one loader for 32-bit and 64-bit CPUs) and calls the BIOS through a
+//! real-mode trampoline.
 #![no_std]
 #![no_main]
 

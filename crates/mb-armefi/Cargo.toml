@@ -1,0 +1,14 @@
+[package]
+name = "mb-armefi"
+description = "UEFI applications for 32-bit ARM: PE header, self-relocation and linker script (no_std)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+test = false
+bench = false
+doctest = false
+
+[lints]
+workspace = true

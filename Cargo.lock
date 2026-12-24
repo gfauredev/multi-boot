@@ -601,6 +601,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "mb-armefi"
+version = "0.3.1"
+
+[[package]]
 name = "mb-bios"
 version = "0.3.1"
 dependencies = [
@@ -659,6 +663,7 @@ name = "mb-efi"
 version = "0.3.1"
 dependencies = [
  "log",
+ "mb-armefi",
  "mb-blockdev",
  "mb-config",
  "mb-exfat",
@@ -748,6 +753,7 @@ dependencies = [
 name = "mb-test-payload"
 version = "0.3.1"
 dependencies = [
+ "mb-armefi",
  "uefi",
 ]
 

@@ -39,7 +39,7 @@ unsafe extern "C" {
 
 /// `int n` in real mode with `r` (updated with the results).
 pub fn int(n: u8, r: &mut Regs) {
-    // SAFETY: single-threaded, interrupts off in long mode; the trampoline
+    // SAFETY: single-threaded, interrupts off in protected mode; the trampoline
     // only touches its own low-memory variables and the registers.
     unsafe {
         write_volatile(addr_of_mut!(rm_int_insn).cast::<u8>().add(1), n);
@@ -49,9 +49,9 @@ pub fn int(n: u8, r: &mut Regs) {
     }
 }
 
-/// Reads physical memory below 1 MiB (identity mapped).
+/// Reads physical memory below 1 MiB.
 pub fn peek<T: Copy>(addr: usize) -> T {
-    // SAFETY: low memory is identity mapped and always readable.
+    // SAFETY: low memory is always readable.
     unsafe { read_volatile(addr as *const T) }
 }
 

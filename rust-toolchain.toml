@@ -2,11 +2,21 @@
 channel = "1.97.0"
 components = ["rustfmt", "clippy", "rust-src", "rust-analyzer", "llvm-tools"]
 targets = [
+    # UEFI: x86 and ARM, 64-bit and 32-bit (no UEFI target exists for 32-bit
+    # ARM: see crates/mb-armefi).
     "x86_64-unknown-uefi",
-    "aarch64-unknown-uefi",
     "i686-unknown-uefi",
+    "aarch64-unknown-uefi",
+    "armv7a-none-eabi",
+    # Legacy BIOS: 32-bit protected mode, for every x86 since the Pentium.
+    "i586-unknown-linux-gnu",
+    # Command line and Windows Setup helper.
     "x86_64-unknown-linux-musl",
-    "x86_64-unknown-none",
+    "i586-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "arm-unknown-linux-musleabihf",
     "x86_64-pc-windows-gnu",
+    "i686-pc-windows-gnu",
+    "aarch64-pc-windows-gnullvm",
 ]
 profile = "minimal"

@@ -13,6 +13,7 @@ test = false
 bench = false
 
 [dependencies]
+mb-armefi.workspace = true
 uefi = { workspace = true, features = ["alloc", "global_allocator"] }
 
 [lints]

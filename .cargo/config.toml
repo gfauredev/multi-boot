@@ -5,6 +5,16 @@ rustflags = ["-C", "link-arg=/Brepro"]
 rustflags = ["-C", "link-arg=/Brepro"]
 [target.i686-unknown-uefi]
 rustflags = ["-C", "link-arg=/Brepro"]
-# BIOS loader: fixed addresses below 1 MiB (see crates/mb-bios/link.ld).
-[target.x86_64-unknown-none]
-rustflags = ["-C", "relocation-model=static"]
+# UEFI for 32-bit ARM: a position-independent ELF file that `objcopy -O
+# binary` turns into a PE image (see crates/mb-armefi).
+[target.armv7a-none-eabi]
+rustflags = [
+    "-C", "relocation-model=pic",
+    "-C", "link-args=-pie --no-dynamic-linker -z text -Tarmefi.ld",
+]
+# BIOS loader (freestanding: no_std, no C library): 32-bit code for any x86
+# CPU, without SSE, at fixed addresses below 1 MiB (crates/mb-bios/link.ld).
+# Rust has no bare-metal 32-bit x86 target; this one's `core` does as well.
+[target.i586-unknown-linux-gnu]
+linker = "rust-lld"
+rustflags = ["-C", "linker-flavor=ld.lld", "-C", "relocation-model=static"]

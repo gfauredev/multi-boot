@@ -106,7 +106,8 @@ impl DiskInfo {
 /// A PE/COFF image (UEFI application, driver).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EfiInfo {
-    /// COFF machine: 0x8664 x64, 0xAA64 AArch64, 0x014C IA-32.
+    /// COFF machine: 0x8664 x64, 0xAA64 AArch64, 0x014C IA-32,
+    /// 0x01C2 ARM.
     pub machine: u16,
     /// 10: EFI application, 11: boot service driver, 12: runtime driver.
     pub subsystem: u16,
@@ -115,6 +116,8 @@ pub struct EfiInfo {
 pub const MACHINE_X64: u16 = 0x8664;
 pub const MACHINE_AA64: u16 = 0xaa64;
 pub const MACHINE_IA32: u16 = 0x014c;
+/// 32-bit ARM (`IMAGE_FILE_MACHINE_ARMTHUMB_MIXED` in the UEFI spec).
+pub const MACHINE_ARM: u16 = 0x01c2;
 pub const SUBSYSTEM_EFI_APPLICATION: u16 = 10;
 
 pub fn machine_name(m: u16) -> &'static str {
@@ -122,6 +125,7 @@ pub fn machine_name(m: u16) -> &'static str {
         MACHINE_X64 => "x64",
         MACHINE_AA64 => "AArch64",
         MACHINE_IA32 => "IA-32",
+        MACHINE_ARM => "ARM",
         0x5064 => "RISC-V 64",
         _ => "unknown machine",
     }

@@ -1,11 +1,10 @@
-/* Memory map (real-mode addresses, identity mapped in long mode):
- *   0x01000-0x03fff  page tables (first GiB, 2 MiB pages)
- *   0x04000-0x07bff  real-mode stack (top 0x7c00)
+/* Memory map (physical addresses, below 1 MiB for the BIOS):
+ *   0x04000-0x07bff  BIOS call buffers, real-mode stack (top 0x7c00)
  *   0x07c00-0x07dff  stage 1 (MBR)
  *   0x08000-0x5ffff  stage 2 (this image, loaded by stage 1)
  *   0x60000-0x6ffff  staging buffer for the El Torito boot image
  *   0x70000-0x7ffff  bounce buffer for BIOS disk I/O
- *   0x80000-0x8ffff  long-mode stack (top 0x90000)
+ *   0x80000-0x8ffff  protected-mode stack (top 0x90000)
  *   0x100000-        heap
  * Everything real-mode code touches (.text16, .hook) is below 0x10000. */
 ENTRY(stage2_entry)
@@ -37,7 +36,7 @@ SECTIONS
         . = ALIGN(8);
         __bss_end = .;
     }
-    /DISCARD/ : { *(.eh_frame*) *(.comment) *(.note*) }
+    /DISCARD/ : { *(.eh_frame*) *(.gcc_except_table*) *(.comment) *(.note*) }
 }
 ASSERT(SIZEOF(.mbr) <= 424, "stage 1 must fit in 416 bytes (+ 8 bytes of stage 2 location)")
 ASSERT(__hook_end <= 0x10000, "real-mode code must stay below 64 KiB")

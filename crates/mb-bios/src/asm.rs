@@ -1,6 +1,6 @@
 //! The parts that must be assembly: the MBR boot code (stage 1), the
-//! switch from real mode to long mode, the real-mode BIOS call trampoline
-//! and the resident INT 13h hook that presents the ISO as a CD-ROM drive.
+//! switch from real mode to 32-bit protected mode, the real-mode BIOS call
+//! trampoline and the resident INT 13h hook that presents the ISO as a CD-ROM drive.
 //!
 //! Real-mode code lives below 64 KiB, so segment 0 reaches it with the
 //! offsets the linker gives (see `link.ld`).
@@ -108,7 +108,7 @@ mbr_count:
 "#
 );
 
-// ----------------------------------------------------- stage 2 entry (16 -> 64)
+// ----------------------------------------------------- stage 2 entry (16 -> 32)
 global_asm!(
     r#"
     .section .text16.entry, "awx"
@@ -134,55 +134,37 @@ stage2_entry:
     and al, 0xfe
     out 0x92, al
 
-    # Identity-map the first GiB with 2 MiB pages.
-    xor ax, ax
-    mov di, 0x1000
-    mov cx, 0x1800
-    rep stosw
-    mov dword ptr [0x1000], 0x2003
-    mov dword ptr [0x2000], 0x3003
-    mov di, 0x3000
-    mov eax, 0x83
-    mov cx, 512
-4:
-    mov dword ptr [di], eax
-    mov dword ptr [di + 4], 0
-    add eax, 0x200000
-    add di, 8
-    loop 4b
-
+    # Flat 32-bit protected mode without paging: any x86 CPU from the
+    # Pentium on, 64-bit ones included. The FPU is made usable (EM and TS
+    # clear): i586 code moves 64-bit values with it.
     lgdt [gdt_ptr]
-    mov eax, cr4
-    or eax, 0x20
-    mov cr4, eax
-    mov eax, 0x1000
-    mov cr3, eax
-    mov ecx, 0xc0000080
-    rdmsr
-    or eax, 0x100
-    wrmsr
     mov eax, cr0
-    or eax, 0x80000001
+    and eax, 0xfffffff3
+    or eax, 1
     mov cr0, eax
     .byte 0x66, 0xea
-    .long long_entry
+    .long pm_entry
     .word 0x08
 
-    .code64
-long_entry:
+    .code32
+pm_entry:
     mov ax, 0x10
     mov ds, ax
     mov es, ax
     mov ss, ax
     mov fs, ax
     mov gs, ax
-    mov rsp, 0x90000
-    mov rdi, offset __bss_start
-    mov rcx, offset __bss_end
-    sub rcx, rdi
+    mov esp, 0x90000
+    fninit
+    mov edi, offset __bss_start
+    mov ecx, offset __bss_end
+    sub ecx, edi
     xor eax, eax
     rep stosb
-    movzx edi, byte ptr [boot_drive]
+    movzx eax, byte ptr [boot_drive]
+    # cdecl: the stack aligned to 16 bytes at the call.
+    sub esp, 12
+    push eax
     call bios_main
 5:
     hlt
@@ -191,16 +173,16 @@ long_entry:
     .p2align 3
 gdt:
     .quad 0
-    .quad 0x00af9a000000ffff
-    .quad 0x00cf92000000ffff
+    # 0x08, 0x10: flat 32-bit code and data.
     .quad 0x00cf9a000000ffff
+    .quad 0x00cf92000000ffff
+    # 0x18, 0x20: 16-bit code and data, on the way to real mode.
     .quad 0x00009a000000ffff
     .quad 0x000092000000ffff
 gdt_end:
 gdt_ptr:
     .word gdt_end - gdt - 1
     .long gdt
-    .long 0
 rm_idt_ptr:
     .word 0x3ff
     .long 0
@@ -214,7 +196,7 @@ boot_drive:
 //
 // `real_int()`: switches to real mode, loads the registers from `rm_regs`,
 // executes `int N` (N patched at `rm_int_insn + 1`), stores the registers
-// and flags back, returns to long mode.
+// and flags back, returns to protected mode.
 global_asm!(
     r#"
     .section .text16, "awx"
@@ -233,39 +215,29 @@ global_asm!(
     .global rm_regs
 rm_regs:
     .space 36
-saved_rsp:
-    .quad 0
+saved_esp:
+    .long 0
 
-    .code64
+    .code32
     .global real_int
 real_int:
-    push rbx
-    push rbp
-    push r12
-    push r13
-    push r14
-    push r15
-    mov qword ptr [saved_rsp], rsp
-    push 0x20
-    mov rax, offset rm_pm16
-    push rax
-    retfq
+    push ebx
+    push ebp
+    push esi
+    push edi
+    mov dword ptr [saved_esp], esp
+    .byte 0xea
+    .long rm_pm16
+    .word 0x18
 
     .code16
 rm_pm16:
-    mov ax, 0x28
+    mov ax, 0x20
     mov ds, ax
     mov es, ax
     mov ss, ax
     mov fs, ax
     mov gs, ax
-    mov eax, cr0
-    and eax, 0x7fffffff
-    mov cr0, eax
-    mov ecx, 0xc0000080
-    rdmsr
-    and eax, 0xfffffeff
-    wrmsr
     mov eax, cr0
     and eax, 0xfffffffe
     mov cr0, eax
@@ -318,37 +290,112 @@ rm_int_insn:
     mov word ptr [rm_regs + R_ES], ax
 
     lgdt [gdt_ptr]
-    mov eax, cr4
-    or eax, 0x20
-    mov cr4, eax
-    mov eax, 0x1000
-    mov cr3, eax
-    mov ecx, 0xc0000080
-    rdmsr
-    or eax, 0x100
-    wrmsr
     mov eax, cr0
-    or eax, 0x80000001
+    or eax, 1
     mov cr0, eax
     .byte 0x66, 0xea
-    .long rm_back64
+    .long rm_back32
     .word 0x08
 
-    .code64
-rm_back64:
+    .code32
+rm_back32:
     mov ax, 0x10
     mov ds, ax
     mov es, ax
     mov ss, ax
     mov fs, ax
     mov gs, ax
-    mov rsp, qword ptr [saved_rsp]
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop rbp
-    pop rbx
+    mov esp, dword ptr [saved_esp]
+    pop edi
+    pop esi
+    pop ebp
+    pop ebx
+    ret
+"#
+);
+
+// ----------------------------------------------------------- memory functions
+//
+// What the compiler calls for copies, fills and comparisons: the target has
+// a C library to provide them, this loader has none. And `_Unwind_Resume`,
+// which the precompiled `alloc` names but never reaches: panics abort.
+global_asm!(
+    r#"
+    .section .text.mem, "ax"
+    .code32
+    .global memcpy, memmove, memset, memcmp, bcmp, _Unwind_Resume
+_Unwind_Resume:
+    hlt
+    jmp _Unwind_Resume
+memmove:
+    mov eax, dword ptr [esp + 4]
+    sub eax, dword ptr [esp + 8]
+    cmp eax, dword ptr [esp + 12]
+    jae memcpy
+    # The destination starts inside the source: backwards.
+    push edi
+    push esi
+    mov edi, dword ptr [esp + 12]
+    mov esi, dword ptr [esp + 16]
+    mov ecx, dword ptr [esp + 20]
+    mov eax, edi
+    lea edi, [edi + ecx - 1]
+    lea esi, [esi + ecx - 1]
+    std
+    rep movsb
+    cld
+    pop esi
+    pop edi
+    ret
+memcpy:
+    push edi
+    push esi
+    mov edi, dword ptr [esp + 12]
+    mov esi, dword ptr [esp + 16]
+    mov edx, dword ptr [esp + 20]
+    mov eax, edi
+    mov ecx, edx
+    shr ecx, 2
+    rep movsd
+    mov ecx, edx
+    and ecx, 3
+    rep movsb
+    pop esi
+    pop edi
+    ret
+memset:
+    push edi
+    mov edi, dword ptr [esp + 8]
+    movzx eax, byte ptr [esp + 12]
+    imul eax, eax, 0x01010101
+    mov edx, dword ptr [esp + 16]
+    mov ecx, edx
+    shr ecx, 2
+    rep stosd
+    mov ecx, edx
+    and ecx, 3
+    rep stosb
+    pop edi
+    mov eax, dword ptr [esp + 4]
+    ret
+memcmp:
+bcmp:
+    push edi
+    push esi
+    mov esi, dword ptr [esp + 12]
+    mov edi, dword ptr [esp + 16]
+    mov ecx, dword ptr [esp + 20]
+    xor eax, eax
+    # Equal (ZF set) for an empty comparison.
+    cmp eax, eax
+    repe cmpsb
+    je 1f
+    movzx eax, byte ptr [esi - 1]
+    movzx edx, byte ptr [edi - 1]
+    sub eax, edx
+1:
+    pop esi
+    pop edi
     ret
 "#
 );
