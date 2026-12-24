@@ -7,7 +7,9 @@
 //! - `/autounattend.xml` on the data partition, which Setup (in Windows PE)
 //!   finds on the removable drive and reads before it looks for its source.
 //!   Its only addition is a `windowsPE` pass command that runs the helper
-//!   `/multiboot/windows/mbwin-x64.exe` (crate `mb-winhelper`);
+//!   `/multiboot/windows/mbwin-*.exe` (crate `mb-winhelper`), once per
+//!   architecture: Setup skips the components of the others, and Windows PE
+//!   runs programs of its own architecture only;
 //! - `/multiboot/windows.txt`, telling the helper which ISO to attach (a
 //!   nonce ties it to this boot, in case several sticks are plugged in).
 //!
@@ -27,6 +29,8 @@ use alloc::vec::Vec;
 use mb_blockdev::BlockDevice;
 use mb_fs::{DataFs, Error as FsError};
 
+use crate::content::{MACHINE_AA64, MACHINE_IA32, MACHINE_X64};
+
 /// Where Setup looks for an answer file (root of a removable drive).
 pub const ANSWER_PATH: &str = "/autounattend.xml";
 /// Where the helper copies the answer file Setup read: a place Setup does
@@ -39,9 +43,45 @@ pub const USER_ANSWER_PATH: &str = "/multiboot/autounattend.xml";
 pub const NOTE_PATH: &str = "/multiboot/windows.txt";
 pub const NOTE_DIR: &str = "/multiboot";
 pub const NOTE_NAME: &str = "windows.txt";
-/// The helper, installed by `multiboot install`/`update`.
+/// The helpers, installed by `multiboot install`/`update`.
 pub const HELPER_DIR: &str = "/multiboot/windows";
-pub const HELPER_X64: &str = "mbwin-x64.exe";
+
+/// The helper for one architecture of Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Helper {
+    /// Its file name in [`HELPER_DIR`].
+    pub file: &'static str,
+    /// The architecture's name in answer files.
+    arch: &'static str,
+    /// The PE machine type.
+    pub machine: u16,
+}
+
+/// Every architecture Windows Setup comes for (32-bit ARM has none).
+pub const HELPERS: [Helper; 3] = [
+    Helper {
+        file: "mbwin-x64.exe",
+        arch: "amd64",
+        machine: MACHINE_X64,
+    },
+    Helper {
+        file: "mbwin-x86.exe",
+        arch: "x86",
+        machine: MACHINE_IA32,
+    },
+    Helper {
+        file: "mbwin-arm64.exe",
+        arch: "arm64",
+        machine: MACHINE_AA64,
+    },
+];
+
+impl Helper {
+    /// Its path on the data partition.
+    pub fn path(&self) -> String {
+        format!("{HELPER_DIR}/{}", self.file)
+    }
+}
 /// Marks answer files written by multiboot (never remove any other).
 pub const MARKER: &str = "multiboot: temporary answer file";
 const NOTE_MAGIC: &str = "multiboot-windows 1";
@@ -49,29 +89,35 @@ const NOTE_MAGIC: &str = "multiboot-windows 1";
 /// Windows PE drive letters searched for the helper (X: is Windows PE).
 const LETTERS: &str = "C D E F G H I J K L M N O P Q R S T U V W Y Z";
 
-fn command(nonce: u64) -> String {
-    let exe = format!("{}/{HELPER_X64}", HELPER_DIR).replace('/', "\\");
+fn command(helper: &Helper, nonce: u64) -> String {
+    let exe = helper.path().replace('/', "\\");
     format!("cmd.exe /c for %i in ({LETTERS}) do @if exist %i:{exe} %i:{exe} {nonce:016x} %i:")
 }
 
-fn run_command(nonce: u64, order: u32) -> String {
+fn run_command(helper: &Helper, nonce: u64, order: u32) -> String {
     format!(
         "<RunSynchronousCommand wcm:action=\"add\" xmlns:wcm=\"http://schemas.microsoft.com/WMIConfig/2002/State\">\
 <Order>{order}</Order>\
 <Description>multiboot: attach the ISO as a DVD drive</Description>\
 <Path>{}</Path>\
 </RunSynchronousCommand>",
-        command(nonce)
+        command(helper, nonce)
     )
 }
 
-fn component(nonce: u64) -> String {
+fn component(helper: &Helper, nonce: u64) -> String {
     format!(
-        "<component name=\"Microsoft-Windows-Setup\" processorArchitecture=\"amd64\" \
+        "<component name=\"Microsoft-Windows-Setup\" processorArchitecture=\"{}\" \
 publicKeyToken=\"31bf3856ad364e35\" language=\"neutral\" versionScope=\"nonSxS\">\
 <RunSynchronous>{}</RunSynchronous></component>",
-        run_command(nonce, 1)
+        helper.arch,
+        run_command(helper, nonce, 1)
     )
+}
+
+/// The components of every architecture.
+fn components(nonce: u64) -> String {
+    HELPERS.iter().map(|h| component(h, nonce)).collect()
 }
 
 /// The longest XML declaration accepted in a user's answer file (bytes).
@@ -86,7 +132,7 @@ pub fn answer_file(user: Option<&str>, nonce: u64) -> Result<String, &'static st
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n{head}\
 <unattend xmlns=\"urn:schemas-microsoft-com:unattend\">\n\
 <settings pass=\"windowsPE\">{}</settings>\n</unattend>\n",
-            component(nonce)
+            components(nonce)
         ));
     };
     let merged = merge(user, nonce)?;
@@ -257,14 +303,14 @@ fn merge(user: &str, nonce: u64) -> Result<String, &'static str> {
             close_unattend,
             &format!(
                 "<settings pass=\"windowsPE\">{}</settings>\n",
-                component(nonce)
+                components(nonce)
             ),
         );
         return Ok(s);
     };
     let mut pe_close = find_close(&s, pe_open_end, "</settings>").ok_or("unclosed settings")?;
     // Every Microsoft-Windows-Setup component of the windowsPE pass.
-    let mut found = false;
+    let mut found = [false; HELPERS.len()];
     let mut at = pe_open_end;
     while let Some((cs, ce)) =
         find_start(&s, at, "component", &[("name", "Microsoft-Windows-Setup")])
@@ -272,7 +318,13 @@ fn merge(user: &str, nonce: u64) -> Result<String, &'static str> {
         if cs >= pe_close {
             break;
         }
-        found = true;
+        // Without an architecture (or with an unknown one): the usual one.
+        let arch = HELPERS
+            .iter()
+            .position(|h| has_attr(&s[cs..ce], "processorArchitecture", h.arch))
+            .unwrap_or(0);
+        found[arch] = true;
+        let ours = run_command(&HELPERS[arch], nonce, 1);
         let comp_close = find_close(&s, ce, "</component>").ok_or("unclosed component")?;
         let body = &s[ce..comp_close];
         let new_body = match find_start(body, 0, "RunSynchronous", &[]) {
@@ -281,18 +333,9 @@ fn merge(user: &str, nonce: u64) -> Result<String, &'static str> {
                     .ok_or("unclosed RunSynchronous")?;
                 // Ours first: shift the user's orders by one.
                 let inner = renumber(&body[r_open_end..r_end]);
-                format!(
-                    "{}{}{}{}",
-                    &body[..r_open_end],
-                    run_command(nonce, 1),
-                    inner,
-                    &body[r_end..]
-                )
+                format!("{}{}{}{}", &body[..r_open_end], ours, inner, &body[r_end..])
             }
-            None => format!(
-                "{body}<RunSynchronous>{}</RunSynchronous>",
-                run_command(nonce, 1)
-            ),
+            None => format!("{body}<RunSynchronous>{ours}</RunSynchronous>"),
         };
         let old_len = comp_close - ce;
         let new_len = new_body.len();
@@ -300,9 +343,13 @@ fn merge(user: &str, nonce: u64) -> Result<String, &'static str> {
         pe_close = pe_close + new_len - old_len;
         at = ce + new_len;
     }
-    if !found {
-        s.insert_str(pe_close, &component(nonce));
-    }
+    let missing: String = HELPERS
+        .iter()
+        .zip(found)
+        .filter(|(_, found)| !found)
+        .map(|(h, _)| component(h, nonce))
+        .collect();
+    s.insert_str(pe_close, &missing);
     Ok(s)
 }
 
@@ -335,8 +382,11 @@ pub fn is_ours(text: &[u8]) -> bool {
 /// `nonce` (the one whose command started the helper).
 pub fn is_answer_for(text: &[u8], nonce: u64) -> bool {
     is_ours(text)
-        && core::str::from_utf8(text)
-            .is_ok_and(|t| t.contains(&format!("{HELPER_X64} {nonce:016x} ")))
+        && core::str::from_utf8(text).is_ok_and(|t| {
+            HELPERS
+                .iter()
+                .any(|h| t.contains(&format!("{} {nonce:016x} ", h.file)))
+        })
 }
 
 /// The helper's instructions. `iso` is the image's path on the data
@@ -432,10 +482,9 @@ fn remove_if<D: BlockDevice>(
 /// Writes the answer file and the helper's note for booting `iso`. Returns
 /// whether the user's answer file was merged in.
 pub fn prepare<D: BlockDevice>(fs: &mut DataFs<D>, iso: &str, nonce: u64) -> Result<bool, String> {
-    let helper = format!("{HELPER_DIR}/{HELPER_X64}");
-    if fs.lookup(&helper).is_err() {
+    if installed_helpers(fs).is_empty() {
         return Err(format!(
-            "{helper} is missing (run `multiboot update` to install it)"
+            "{HELPER_DIR}/mbwin-*.exe is missing (run `multiboot update` to install it)"
         ));
     }
     if !remove_if(fs, ANSWER_PATH, |d| !is_ours(d))? && fs.lookup(ANSWER_PATH).is_ok() {
@@ -487,14 +536,25 @@ pub fn cleanup<D: BlockDevice>(fs: &mut DataFs<D>) -> Result<Vec<&'static str>, 
     Ok(out)
 }
 
-/// Installs (or replaces) the x64 helper the answer file runs.
-pub fn install_helper<D: BlockDevice>(fs: &mut DataFs<D>, exe: &[u8]) -> Result<(), String> {
-    let path = format!("{HELPER_DIR}/{HELPER_X64}");
+/// The helpers on the drive.
+pub fn installed_helpers<D: BlockDevice>(fs: &mut DataFs<D>) -> Vec<Helper> {
+    HELPERS
+        .into_iter()
+        .filter(|h| fs.lookup(&h.path()).is_ok())
+        .collect()
+}
+
+/// Installs (or replaces) a helper the answer file runs.
+pub fn install_helper<D: BlockDevice>(
+    fs: &mut DataFs<D>,
+    helper: &Helper,
+    exe: &[u8],
+) -> Result<(), String> {
     let mut dir = fs
         .mkdir_all(HELPER_DIR)
         .map_err(|e| format!("{HELPER_DIR}: {e}"))?;
-    fs.replace_file(&mut dir, HELPER_X64, exe)
-        .map_err(|e| format!("writing {path}: {e}"))?;
+    fs.replace_file(&mut dir, helper.file, exe)
+        .map_err(|e| format!("writing {}: {e}", helper.path()))?;
     fs.sync().map_err(|e| format!("sync: {e}"))
 }
 
@@ -545,7 +605,16 @@ mod tests {
         assert!(!is_answer_for(USER.as_bytes(), 9));
         assert!(a.contains("mbwin-x64.exe 0000000000000abc %i:"));
         assert!(a.contains("\\multiboot\\windows\\mbwin-x64.exe"));
-        assert_eq!(a.matches("<RunSynchronousCommand").count(), 1);
+        // One component per architecture, each with its own helper.
+        for h in HELPERS {
+            let c = a
+                .split("<component ")
+                .find(|c| c.contains(&format!("processorArchitecture=\"{}\"", h.arch)))
+                .unwrap();
+            assert!(c.contains(&format!("{} 0000000000000abc %i:", h.file)));
+            assert_eq!(c.matches("<RunSynchronousCommand").count(), 1);
+        }
+        assert_eq!(a.matches("<component ").count(), HELPERS.len());
     }
 
     #[test]
@@ -583,6 +652,21 @@ mod tests {
         let u = r#"<unattend><settings pass="windowsPE"><component name="Microsoft-Windows-Setup"><UserData/></component></settings></unattend>"#;
         let a = answer_file(Some(u), 2).unwrap();
         assert!(a.contains("<UserData/><RunSynchronous><RunSynchronousCommand"));
+    }
+
+    /// A user's file for several architectures: the command goes into the
+    /// component of each, the missing one is added.
+    #[test]
+    fn merged_for_every_architecture() {
+        let u = r#"<unattend><settings pass="windowsPE"><component name="Microsoft-Windows-Setup" processorArchitecture="x86"><A/></component><component name="Microsoft-Windows-Setup" processorArchitecture='arm64'><B/></component></settings></unattend>"#;
+        let a = answer_file(Some(u), 3).unwrap();
+        for h in HELPERS {
+            assert_eq!(a.matches(h.file).count(), 2, "{}", h.file); // test + run
+        }
+        assert_eq!(a.matches("<component ").count(), 3);
+        let at = |s: &str| a.find(s).unwrap();
+        assert!(at("<A/>") < at("mbwin-x86.exe") && at("mbwin-x86.exe") < at("<B/>"));
+        assert!(at("<B/>") < at("mbwin-arm64.exe") && at("mbwin-arm64.exe") < at("mbwin-x64.exe"));
     }
 
     #[test]
@@ -623,7 +707,9 @@ mod tests {
                 .contains("missing")
         );
         let mut d = fs.mkdir_all(HELPER_DIR).unwrap();
-        fs.write_file(&mut d, HELPER_X64, b"MZ").unwrap();
+        // Any architecture's will do.
+        fs.write_file(&mut d, HELPERS[1].file, b"MZ").unwrap();
+        assert_eq!(installed_helpers(&mut fs), [HELPERS[1]]);
         assert!(!prepare(&mut fs, "/isos/w.iso", 5).unwrap());
         assert!(pending(&mut fs));
         let n = fs.lookup(NOTE_PATH).unwrap();

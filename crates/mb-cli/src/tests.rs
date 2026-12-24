@@ -841,3 +841,65 @@ fn layout_and_config_errors() {
     let mut r = drive::Entropy(None);
     assert_ne!(r.guid().0, r.guid().0);
 }
+
+/// One Windows Setup helper per architecture, told apart by their contents;
+/// `update` replaces those it is given.
+#[test]
+fn windows_helpers_per_architecture() {
+    use mb_image::windows::HELPERS;
+    let t = Scratch::new("winhelpers");
+    let (efi, bios) = t.boot_files();
+    let img = t.sparse("stick.img", 256 * MIB);
+    let exe = |machine, mark| {
+        let mut d = pe(machine);
+        d[1000] = mark;
+        d
+    };
+    let x86 = t.write("a.exe", &exe(0x14c, 1));
+    let x64 = t.write("b.exe", &exe(0x8664, 1));
+    let install = |helpers: &[&Path]| {
+        let mut args = vec!["install", s(&img), "--yes", "--seed", "1"];
+        args.extend(["--efi-dir", s(&efi), "--bios-dir", s(&bios)]);
+        for h in helpers {
+            args.extend(["--windows-helper", s(h)]);
+        }
+        mb(&args)
+    };
+    install(&[&x86, &x64]).unwrap();
+    let on_drive = || -> Vec<Option<Vec<u8>>> {
+        let read = |h: &mb_image::windows::Helper| read_file(&img, 512, &h.path());
+        HELPERS.iter().map(read).collect()
+    };
+    let files = ["mbwin-x64.exe", "mbwin-x86.exe", "mbwin-arm64.exe"];
+    assert_eq!(HELPERS.map(|h| h.file), files);
+    let old = [Some(exe(0x8664, 1)), Some(exe(0x14c, 1)), None];
+    assert_eq!(on_drive(), old);
+
+    // `--efi-dir` brings those next to the EFI binaries.
+    t.write("efi/windows/mbwin-x64.exe", &exe(0x8664, 2));
+    t.write("efi/windows/mbwin-arm64.exe", &exe(0xaa64, 2));
+    mb(&[
+        "update",
+        s(&img),
+        "--efi-dir",
+        s(&efi),
+        "--bios-dir",
+        s(&bios),
+    ])
+    .unwrap();
+    let new = [
+        Some(exe(0x8664, 2)),
+        Some(exe(0x14c, 1)),
+        Some(exe(0xaa64, 2)),
+    ];
+    assert_eq!(on_drive(), new);
+
+    let again = t.write("c.exe", &exe(0x8664, 3));
+    let two = install(&[&x64, &again]).unwrap_err().to_string();
+    assert!(two.contains("a second mbwin-x64.exe"), "{two}");
+    let text = t.write("d.exe", b"not a program");
+    let bad = install(&[&text]).unwrap_err().to_string();
+    assert!(bad.contains("not a Windows program"), "{bad}");
+    // Neither attempt touched the drive.
+    assert_eq!(on_drive(), new);
+}

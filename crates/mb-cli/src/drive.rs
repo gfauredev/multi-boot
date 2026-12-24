@@ -607,14 +607,12 @@ pub fn check(dev: &mut impl BlockDevice, fix: bool) -> Result<()> {
         }
         Err(e) => return Err(e.into()),
     }
-    let helper = format!(
-        "{}/{}",
-        mb_image::windows::HELPER_DIR,
-        mb_image::windows::HELPER_X64
-    );
-    match fs.lookup(&helper) {
-        Ok(n) => println!("Windows Setup helper: {} KiB", n.data_length >> 10),
-        Err(_) => println!("Windows Setup helper: missing (installed by `multiboot update`)"),
+    let helpers = mb_image::windows::installed_helpers(&mut fs);
+    if helpers.is_empty() {
+        println!("Windows Setup helper: missing (installed by `multiboot update`)");
+    } else {
+        let names: Vec<_> = helpers.iter().map(|h| h.file).collect();
+        println!("Windows Setup helper: {}", names.join(", "));
     }
     if mb_image::windows::pending(&mut fs) {
         if fix {

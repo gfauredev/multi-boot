@@ -131,8 +131,8 @@ struct InstallArgs {
     /// Volume label (max 11 characters; ASCII on FAT32).
     #[arg(long, default_value = "MULTIBOOT", value_parser = parse_label)]
     label: String,
-    /// Directory with BOOTX64.EFI / BOOTAA64.EFI / BOOTIA32.EFI, or a
-    /// whole ESP tree (default: embedded).
+    /// Directory with BOOTX64.EFI / BOOTIA32.EFI / BOOTAA64.EFI /
+    /// BOOTARM.EFI, or a whole ESP tree (default: embedded).
     #[arg(long)]
     efi_dir: Option<PathBuf>,
     /// Install the Secure Boot chain (Microsoft-signed shim, signed
@@ -146,10 +146,10 @@ struct InstallArgs {
     /// embedded).
     #[arg(long)]
     bios_dir: Option<PathBuf>,
-    /// The Windows Setup helper, mbwin-x64.exe (default: `windows/` in
-    /// --efi-dir, else embedded).
+    /// A Windows Setup helper, mbwin-ARCH.exe; repeat it for other
+    /// architectures (default: `windows/` in --efi-dir, else embedded).
     #[arg(long)]
-    windows_helper: Option<PathBuf>,
+    windows_helper: Vec<PathBuf>,
     /// Derive GUIDs and serials from this seed (reproducible images).
     #[arg(long)]
     seed: Option<u64>,
@@ -179,10 +179,10 @@ struct UpdateArgs {
     /// Directory with the BIOS boot code (default: embedded).
     #[arg(long)]
     bios_dir: Option<PathBuf>,
-    /// The Windows Setup helper, mbwin-x64.exe (default: `windows/` in
-    /// --efi-dir, else embedded).
+    /// A Windows Setup helper, mbwin-ARCH.exe; repeat it for other
+    /// architectures (default: `windows/` in --efi-dir, else embedded).
     #[arg(long)]
-    windows_helper: Option<PathBuf>,
+    windows_helper: Vec<PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -343,7 +343,7 @@ fn efi_files(dir: Option<&Path>, secure_boot: bool) -> Result<Vec<(String, Vec<u
             walk(dir, dir, &mut out)?;
             out.sort();
         } else {
-            for name in ["BOOTX64.EFI", "BOOTAA64.EFI", "BOOTIA32.EFI"] {
+            for name in ["BOOTX64.EFI", "BOOTIA32.EFI", "BOOTAA64.EFI", "BOOTARM.EFI"] {
                 let p = dir.join(name);
                 if p.exists() {
                     out.push((format!("EFI/BOOT/{name}"), std::fs::read(&p)?));
@@ -368,46 +368,72 @@ fn efi_files(dir: Option<&Path>, secure_boot: bool) -> Result<Vec<(String, Vec<u
     Ok(out)
 }
 
-/// The Windows Setup helper: `path`, else `windows/mbwin-x64.exe` in the
-/// EFI directory, else the embedded one (none in plain cargo builds).
-fn windows_helper_file(path: Option<&Path>, efi_dir: Option<&Path>) -> Result<Option<Vec<u8>>> {
-    if let Some(p) = path {
-        return Ok(Some(
-            std::fs::read(p).with_context(|| format!("{}", p.display()))?,
-        ));
+type WindowsHelper = (mb_image::windows::Helper, Vec<u8>);
+
+/// The Windows Setup helpers: `paths`, else `windows/mbwin-*.exe` in the EFI
+/// directory, else the embedded ones (none in plain cargo builds).
+fn windows_helper_files(paths: &[PathBuf], efi_dir: Option<&Path>) -> Result<Vec<WindowsHelper>> {
+    use mb_image::windows::HELPERS;
+    let read = |p: &Path| std::fs::read(p).with_context(|| format!("{}", p.display()));
+    let mut out: Vec<WindowsHelper> = Vec::new();
+    for p in paths {
+        let exe = read(p)?;
+        let helper = pe_machine(&exe)
+            .and_then(|m| HELPERS.into_iter().find(|h| h.machine == m))
+            .with_context(|| format!("{}: not a Windows program", p.display()))?;
+        if out.iter().any(|(h, _)| *h == helper) {
+            bail!("{}: a second {}", p.display(), helper.file);
+        }
+        out.push((helper, exe));
     }
-    if let Some(p) = efi_dir
-        .map(|d| d.join("windows").join(mb_image::windows::HELPER_X64))
-        .filter(|p| p.exists())
+    if out.is_empty()
+        && let Some(dir) = efi_dir.map(|d| d.join("windows"))
     {
-        return Ok(Some(std::fs::read(p)?));
+        for h in HELPERS {
+            let p = dir.join(h.file);
+            if p.exists() {
+                out.push((h, read(&p)?));
+            }
+        }
     }
-    Ok(embedded::EMBEDDED_WINHELPER.map(<[u8]>::to_vec))
+    if out.is_empty() {
+        for h in HELPERS {
+            let mut all = embedded::EMBEDDED_WINHELPERS.iter();
+            if let Some((_, exe)) = all.find(|(name, _)| *name == h.file) {
+                out.push((h, exe.to_vec()));
+            }
+        }
+    }
+    Ok(out)
 }
 
-/// Writes the helper to the data partition; returns the log line.
-fn install_windows_helper<D: mb_blockdev::BlockDevice>(
+/// The machine type of a PE image.
+fn pe_machine(exe: &[u8]) -> Option<u16> {
+    let mut padded = exe.to_vec();
+    padded.resize(exe.len().next_multiple_of(512), 0);
+    let mut dev = mb_blockdev::RamDevice::new(padded, 512);
+    let info = mb_image::content::probe_efi(&mut dev, exe.len() as u64);
+    info.ok().map(|i| i.machine)
+}
+
+/// Writes the helpers to the data partition; returns the log line.
+fn install_windows_helpers<D: mb_blockdev::BlockDevice>(
     fs: &mut mb_fs::DataFs<D>,
-    helper: Option<&[u8]>,
+    helpers: &[WindowsHelper],
 ) -> Result<String> {
-    let path = format!(
-        "{}/{}",
-        mb_image::windows::HELPER_DIR,
-        mb_image::windows::HELPER_X64
-    );
-    Ok(match helper {
-        Some(exe) => {
-            mb_image::windows::install_helper(fs, exe).map_err(|e| anyhow::anyhow!(e))?;
-            println!("installed the Windows Setup helper ({path})");
-            format!("Windows Setup helper: {path} ({} bytes)", exe.len())
-        }
-        None => {
-            println!(
-                "note: this build has no Windows Setup helper (Windows ISOs will not find their files)"
-            );
-            "no Windows Setup helper in this build".into()
-        }
-    })
+    if helpers.is_empty() {
+        println!(
+            "note: this build has no Windows Setup helper (Windows ISOs will not find their files)"
+        );
+        return Ok("no Windows Setup helper in this build".into());
+    }
+    let mut log = Vec::new();
+    for (h, exe) in helpers {
+        mb_image::windows::install_helper(fs, h, exe).map_err(|e| anyhow::anyhow!(e))?;
+        println!("installed the Windows Setup helper ({})", h.path());
+        log.push(format!("{} ({} bytes)", h.path(), exe.len()));
+    }
+    Ok(format!("Windows Setup helper: {}", log.join(", ")))
 }
 
 fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
@@ -606,7 +632,7 @@ fn cmd_install(a: InstallArgs, ss: u32) -> Result<()> {
     if matches!(fs, DataFsArg::Fat32) && !label.bytes().all(|c| c.is_ascii_graphic() || c == b' ') {
         bail!("a FAT32 label is ASCII only: {label:?}");
     }
-    let helper = windows_helper_file(windows_helper.as_deref(), efi_dir.as_deref())?;
+    let helpers = windows_helper_files(&windows_helper, efi_dir.as_deref())?;
     let mut bios = if no_bios {
         None
     } else {
@@ -734,7 +760,7 @@ fn cmd_install(a: InstallArgs, ss: u32) -> Result<()> {
         drive::create_log(&mut fs)?;
         fs.sync()?;
     }
-    lines.push(install_windows_helper(&mut fs, helper.as_deref())?);
+    lines.push(install_windows_helpers(&mut fs, &helpers)?);
     fs.sync()?;
     let what = if non_destructive {
         "install --non-destructive"
@@ -779,7 +805,7 @@ fn cmd_update(a: UpdateArgs, ss: u32) -> Result<()> {
         windows_helper,
     } = a;
     let efi = efi_files(efi_dir.as_deref(), secure_boot)?;
-    let helper = windows_helper_file(windows_helper.as_deref(), efi_dir.as_deref())?;
+    let helpers = windows_helper_files(&windows_helper, efi_dir.as_deref())?;
     let mut t = open_for_write(&target, ss, Expect::OurEsp)?;
     let d = drive::Drive::locate(&mut t.dev)?;
     let esp = d.esp.context("no multiboot ESP found")?;
@@ -842,7 +868,7 @@ fn cmd_update(a: UpdateArgs, ss: u32) -> Result<()> {
         }
     }
     let mut fs = d.open_data(&mut t.dev)?;
-    lines.push(install_windows_helper(&mut fs, helper.as_deref())?);
+    lines.push(install_windows_helpers(&mut fs, &helpers)?);
     drive::log_host(&mut fs, "update", &lines);
     Ok(())
 }
