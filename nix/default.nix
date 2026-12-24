@@ -90,7 +90,8 @@ let
     }
   );
   # Windows programs, by the names Microsoft gives the architectures:
-  # cross-compiled with MinGW (static CRT, no timestamp in the PE header).
+  # cross-compiled with MinGW (static CRT). Reproducible: no timestamp in the
+  # PE header, no symbols (some name rustc's random temporary directory).
   windowsTargets = {
     x64 = {
       target = "x86_64-pc-windows-gnu";
@@ -139,7 +140,7 @@ let
         CARGO_BUILD_TARGET = target;
         "${cargoEnv}_LINKER" = "${cross.stdenv.cc}/bin/${cross.stdenv.cc.targetPrefix}cc";
         "${cargoEnv}_RUSTFLAGS" =
-          "-L native=${cross.windows.pthreads}/lib -C link-arg=-Wl,--no-insert-timestamp"
+          "-L native=${cross.windows.pthreads}/lib -C strip=symbols -C link-arg=-Wl,--no-insert-timestamp"
           + lib.concatMapStrings (l: " -C link-arg=${l}") libs;
         # dlltool (windows-sys import libraries) is on PATH through the wrapper.
         depsBuildBuild = [ cross.stdenv.cc ];
