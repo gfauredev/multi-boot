@@ -1,11 +1,14 @@
 //! Text-mode menu.
+use alloc::format;
+use alloc::string::String;
 use core::time::Duration;
 
+use mb_config::menu::{self, Action, Menu};
 use uefi::boot;
 use uefi::proto::console::text::{Key, ScanCode};
 use uefi::system;
 
-use crate::Ctx;
+use crate::{Ctx, console};
 
 pub fn read_key() -> Option<Key> {
     system::with_stdin(|i| i.read_key().ok().flatten())
@@ -21,11 +24,45 @@ pub fn wait_key() {
     }
 }
 
-fn draw(ctx: &Ctx, sel: usize, countdown: Option<u32>) {
-    crate::console::clear();
-    println!("multiboot: select an image (Up/Down, Enter; Esc returns to the firmware)\n");
-    for (i, e) in ctx.images.iter().enumerate() {
-        let mark = if i == sel { '>' } else { ' ' };
+/// The keys the menu knows; the others only stop the countdown.
+fn menu_key(k: Key) -> Option<menu::Key> {
+    Some(match k {
+        Key::Special(ScanCode::UP) => menu::Key::Up,
+        Key::Special(ScanCode::DOWN) => menu::Key::Down,
+        Key::Special(ScanCode::ESCAPE) => menu::Key::Escape,
+        Key::Special(ScanCode::DELETE) => menu::Key::Erase,
+        Key::Special(_) => return None,
+        Key::Printable(c) => match char::from(c) {
+            '\r' | '\n' => menu::Key::Enter,
+            // Backspace; DEL is what serial terminals send for it.
+            '\u{8}' | '\u{7f}' => menu::Key::Erase,
+            c => menu::Key::Char(c),
+        },
+    })
+}
+
+fn draw(ctx: &Ctx, menu: &Menu, countdown: Option<u32>) {
+    let selected = menu.selected();
+    let details = match selected.map(|i| &ctx.images[i].plan) {
+        Some(Ok(p)) => format!("{p}"),
+        Some(Err(err)) => format!("{err}\n"),
+        None => String::new(),
+    };
+    // Around the list: title, search, details, countdown, blank lines.
+    let rows = console::rows().saturating_sub(details.lines().count() + 8);
+    console::clear();
+    println!("multiboot: select an image (Up/Down, Enter; type to search; Esc: firmware)\n");
+    if !menu.query().is_empty() {
+        println!(
+            "search: {}_  ({} of {}; Esc: all)\n",
+            menu.query(),
+            menu.matches(),
+            ctx.images.len()
+        );
+    }
+    for &i in menu.visible(rows.max(5)) {
+        let e = &ctx.images[i];
+        let mark = if selected == Some(i) { '>' } else { ' ' };
         let label = e.facts.label();
         let how = match &e.plan {
             Ok(p) => p.handoff.name(),
@@ -33,13 +70,7 @@ fn draw(ctx: &Ctx, sel: usize, countdown: Option<u32>) {
         };
         println!("{mark} {}  [{label}]  ({how})", e.found.path);
     }
-    if let Some(e) = ctx.images.get(sel) {
-        println!();
-        match &e.plan {
-            Ok(p) => print!("{p}"),
-            Err(err) => println!("{err}"),
-        }
-    }
+    print!("\n{details}");
     if let Some(s) = countdown {
         println!("\nbooting the selected image in {s} s");
     }
@@ -53,16 +84,18 @@ pub fn choose(ctx: &Ctx, allow_timeout: bool) -> Option<usize> {
         wait_key();
         return None;
     }
-    let start = ctx
-        .cfg
-        .menu_start(ctx.images.iter().map(|e| e.found.path.as_str()));
-    let mut sel = start.selected;
+    let paths = || ctx.images.iter().map(|e| e.found.path.as_str());
+    let start = ctx.cfg.menu_start(paths());
+    let mut menu = Menu::new(paths(), start.selected);
     let mut countdown = start.timeout.filter(|_| allow_timeout);
     if countdown == Some(0) {
-        log::info!("booting {} (timeout 0)", ctx.images[sel].found.path);
-        return Some(sel);
+        log::info!(
+            "booting {} (timeout 0)",
+            ctx.images[start.selected].found.path
+        );
+        return Some(start.selected);
     }
-    draw(ctx, sel, countdown);
+    draw(ctx, &menu, countdown);
     if start.default_missing {
         log::warn!(
             "default image {} not found: choose an image",
@@ -74,22 +107,17 @@ pub fn choose(ctx: &Ctx, allow_timeout: bool) -> Option<usize> {
     loop {
         if let Some(k) = read_key() {
             countdown = None;
-            match k {
-                Key::Special(ScanCode::UP) => {
-                    sel = sel.checked_sub(1).unwrap_or(ctx.images.len() - 1)
+            match menu_key(k).map(|k| menu.press(k)) {
+                Some(Action::Boot(i)) => {
+                    log::info!("menu: selected {}", ctx.images[i].found.path);
+                    return Some(i);
                 }
-                Key::Special(ScanCode::DOWN) => sel = (sel + 1) % ctx.images.len(),
-                Key::Special(ScanCode::ESCAPE) => {
+                Some(Action::Leave) => {
                     log::info!("menu: escape");
                     return None;
                 }
-                Key::Printable(c) if c == '\r' || c == '\n' => {
-                    log::info!("menu: selected {}", ctx.images[sel].found.path);
-                    return Some(sel);
-                }
-                _ => {}
+                Some(Action::Draw) | None => draw(ctx, &menu, countdown),
             }
-            draw(ctx, sel, countdown);
             continue;
         }
         boot::stall(Duration::from_millis(50));
@@ -98,11 +126,12 @@ pub fn choose(ctx: &Ctx, allow_timeout: bool) -> Option<usize> {
             if ticks == 20 {
                 ticks = 0;
                 if s <= 1 {
-                    log::info!("menu: timeout, booting {}", ctx.images[sel].found.path);
-                    return Some(sel);
+                    let i = start.selected;
+                    log::info!("menu: timeout, booting {}", ctx.images[i].found.path);
+                    return Some(i);
                 }
                 countdown = Some(s - 1);
-                draw(ctx, sel, countdown);
+                draw(ctx, &menu, countdown);
             }
         }
     }

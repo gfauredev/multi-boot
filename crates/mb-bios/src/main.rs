@@ -27,6 +27,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use mb_blockdev::{BlockDevice, Slice};
 use mb_config::Config;
+use mb_config::menu::{Action, Key, Menu};
 use mb_fs::DataFs;
 use mb_gpt::Table;
 
@@ -333,8 +334,33 @@ fn load_config<D: BlockDevice>(fs: &mut DataFs<D>) -> Config {
     }
 }
 
-/// Text menu: arrows and Enter; boots the default after the timeout, if
-/// one is configured.
+/// Shows the images listed, around the selected one.
+fn draw(images: &[Image], menu: &Menu) {
+    println!();
+    println!("multiboot (BIOS): choose an image (Up/Down, Enter; type to search)");
+    if !menu.query().is_empty() {
+        println!(
+            "search: {}_  ({} of {}; Esc: all)",
+            menu.query(),
+            menu.matches(),
+            images.len()
+        );
+    }
+    // Lines are left for the text above, the countdown and long names.
+    for &i in menu.visible(bios::ROWS - 7) {
+        let img = &images[i];
+        let mark = if menu.selected() == Some(i) { '>' } else { ' ' };
+        let note = img
+            .why_not
+            .as_deref()
+            .map(|w| alloc::format!("  ({w})"))
+            .unwrap_or_default();
+        println!("{mark} {}{note}", img.path);
+    }
+}
+
+/// Text menu: arrows, Enter and search; boots the default after the timeout,
+/// if one is configured.
 fn choose(images: &[Image], cfg: &Config, auto: bool) -> Option<usize> {
     if images.is_empty() {
         log::warn!("no images found on the data partition");
@@ -342,26 +368,13 @@ fn choose(images: &[Image], cfg: &Config, auto: bool) -> Option<usize> {
         return None;
     }
     let start = cfg.menu_start(images.iter().map(|i| i.path.as_str()));
-    let mut sel = start.selected;
+    let mut menu = Menu::new(images.iter().map(|i| i.path.as_str()), start.selected);
     let mut countdown = start.timeout.filter(|_| auto);
     if countdown == Some(0) {
-        log::info!("booting {} (timeout 0)", images[sel].path);
-        return Some(sel);
+        log::info!("booting {} (timeout 0)", images[start.selected].path);
+        return Some(start.selected);
     }
-    let draw = |sel: usize| {
-        println!();
-        println!("multiboot (BIOS): choose an image");
-        for (i, img) in images.iter().enumerate() {
-            let mark = if i == sel { '>' } else { ' ' };
-            let note = img
-                .why_not
-                .as_deref()
-                .map(|w| alloc::format!("  ({w})"))
-                .unwrap_or_default();
-            println!("{mark} {}{note}", img.path);
-        }
-    };
-    draw(sel);
+    draw(images, &menu);
     if start.default_missing {
         log::warn!(
             "default image {} not found: choose an image",
@@ -371,18 +384,29 @@ fn choose(images: &[Image], cfg: &Config, auto: bool) -> Option<usize> {
     }
     let mut ticks = 0u32;
     loop {
-        if let Some((scan, ascii)) = bios::key() {
+        let mut pressed = false;
+        // Every key waiting: typing may be faster than this loop.
+        while let Some((scan, ascii)) = bios::key() {
             countdown = None;
-            match (scan, ascii) {
-                (_, b'\r') => {
-                    log::info!("selected {}", images[sel].path);
-                    return Some(sel);
-                }
-                (0x48, _) => sel = sel.checked_sub(1).unwrap_or(images.len() - 1),
-                (0x50, _) => sel = (sel + 1) % images.len(),
+            let key = match (scan, ascii) {
+                (_, b'\r') => Key::Enter,
+                (_, 0x08) | (0x53, 0 | 0xe0) => Key::Erase,
+                (_, 0x1b) => Key::Escape,
+                (0x48, 0 | 0xe0) => Key::Up,
+                (0x50, 0 | 0xe0) => Key::Down,
+                (_, b' '..=b'~') => Key::Char(ascii.into()),
                 _ => continue,
+            };
+            // Escape leads nowhere from here: the menu stays.
+            if let Action::Boot(i) = menu.press(key) {
+                log::info!("selected {}", images[i].path);
+                return Some(i);
             }
-            draw(sel);
+            pressed = true;
+        }
+        if pressed {
+            bios::clear();
+            draw(images, &menu);
         }
         bios::sleep_us(100_000);
         if let Some(s) = countdown {
@@ -390,11 +414,11 @@ fn choose(images: &[Image], cfg: &Config, auto: bool) -> Option<usize> {
             if ticks.is_multiple_of(10) {
                 let left = s.saturating_sub(1);
                 countdown = Some(left);
-                print!("\rbooting {} in {left} s ", images[sel].path);
+                print!("\rbooting {} in {left} s ", images[start.selected].path);
                 if left == 0 {
                     println!();
-                    log::info!("timeout: booting {}", images[sel].path);
-                    return Some(sel);
+                    log::info!("timeout: booting {}", images[start.selected].path);
+                    return Some(start.selected);
                 }
             }
         }

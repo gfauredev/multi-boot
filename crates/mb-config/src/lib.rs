@@ -12,6 +12,8 @@ use alloc::vec::Vec;
 
 use serde::{Deserialize, Serialize};
 
+pub mod menu;
+
 /// Path of the configuration file on the data partition.
 pub const CONFIG_PATH: &str = "/multiboot/config.json";
 pub const CONFIG_VERSION: u32 = 1;

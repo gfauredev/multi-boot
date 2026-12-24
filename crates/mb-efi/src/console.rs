@@ -314,6 +314,17 @@ pub fn active() -> bool {
     screen().is_some()
 }
 
+/// Lines of the console.
+pub fn rows() -> usize {
+    match screen() {
+        Some(s) => s.rows,
+        None => system::with_stdout(|o| o.current_mode())
+            .ok()
+            .flatten()
+            .map_or(25, |m| m.rows()),
+    }
+}
+
 pub fn clear() {
     match screen() {
         Some(s) => s.clear(),

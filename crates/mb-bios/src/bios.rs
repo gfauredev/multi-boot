@@ -95,6 +95,25 @@ pub fn putc(c: u8) {
     int(0x10, &mut r);
 }
 
+/// Lines of the text screen.
+pub const ROWS: usize = 25;
+
+/// Clears the 80x25 text screen.
+pub fn clear() {
+    let mut r = Regs {
+        eax: 0x0600, // scroll the whole window
+        ebx: 0x0700,
+        edx: ((ROWS as u32 - 1) << 8) | 79,
+        ..Regs::default()
+    };
+    int(0x10, &mut r);
+    let mut r = Regs {
+        eax: 0x0200, // cursor to the top left
+        ..Regs::default()
+    };
+    int(0x10, &mut r);
+}
+
 /// A key press, if any (non-blocking): (scan code, ASCII).
 pub fn key() -> Option<(u8, u8)> {
     let mut r = Regs {
