@@ -9,8 +9,9 @@
 #   0. gate: on default-branch pushes, skip the whole pipeline if this exact
 #      Git tree already passed full CI.
 #   1. formatting (Rust, Nix)
-#   2. lints (clippy for the host, UEFI and BIOS crates; shellcheck and
-#      actionlint for the scripts and workflows)
+#   2. lints (clippy for the host, UEFI and BIOS crates; shellcheck,
+#      actionlint and zizmor for the scripts and workflows; cargo-deny for
+#      the dependencies' licenses and sources, see also dependencies.yml)
 #   3. build (CLI, UEFI and BIOS binaries, test images), reproducibility
 #   4. unit tests, with the line coverage report (job summary); fails below
 #      80% or more than 2 points below the previous run's; then the oracles
@@ -160,7 +161,8 @@ jobs:
             .#checks.x86_64-linux.clippy-uefi \
             .#checks.x86_64-linux.clippy-uefi-arm \
             .#checks.x86_64-linux.clippy-bios \
-            .#checks.x86_64-linux.lint-scripts
+            .#checks.x86_64-linux.lint-scripts \
+            .#checks.x86_64-linux.deny
       - if: fromJSON(steps.plan.outputs.run)['lint']
         uses: ./.github/actions/passed
         with:

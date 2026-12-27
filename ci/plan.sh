@@ -74,7 +74,7 @@ inputs() {
   lint)
     IN+=("nix:checks.$linux.clippy" "nix:checks.$linux.clippy-uefi"
       "nix:checks.$linux.clippy-uefi-arm"
-      "nix:checks.$linux.clippy-bios" "nix:checks.$linux.lint-scripts") ;;
+      "nix:checks.$linux.clippy-bios" "nix:checks.$linux.lint-scripts" "nix:checks.$linux.deny") ;;
   build)
     IN+=("nix:packages.$linux.cli" "nix:packages.$linux.efiAll"
       "nix:packages.$linux.test-iso-payload" "nix:packages.$linux.test-iso-bios-payload") ;;

@@ -1,9 +1,14 @@
-# Keeps the GitHub Actions of .github/workflows/ and of the local actions
-# (.github/actions/) at their latest versions:
-# one pull request a week, grouping every update (major versions too).
-# Actions are pinned to a full commit SHA followed by its version tag as a
-# comment (`uses: owner/action@<40 hex> # vX.Y.Z`); Dependabot moves both
-# together. The lint-scripts check refuses any other form.
+# Keeps the dependencies at their latest versions, one grouped pull request
+# a week for each kind:
+# - the GitHub Actions of .github/workflows/ and of the local actions
+#   (.github/actions/), major versions too. Actions are pinned to a full
+#   commit SHA followed by its version tag as a comment
+#   (`uses: owner/action@<40 hex> # vX.Y.Z`); Dependabot moves both
+#   together. The lint-scripts check refuses any other form;
+# - the Rust crates (Cargo.lock, and fuzz/Cargo.lock); major versions, which
+#   may need changes in the code, each in a pull request of their own;
+# - the Nix flake inputs (flake.lock): nixpkgs, the Rust toolchains, crane.
+# Security updates come at once, outside this schedule.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -19,3 +24,28 @@ updates:
         patterns: ['*']
     commit-message:
       prefix: ci
+  - package-ecosystem: cargo
+    directories: ['/', '/fuzz']
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      cargo:
+        patterns: ['*']
+        update-types: [minor, patch]
+    commit-message:
+      prefix: chore
+      include: scope
+  - package-ecosystem: nix
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      nix:
+        patterns: ['*']
+    commit-message:
+      prefix: chore
+      include: scope

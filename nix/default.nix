@@ -389,6 +389,17 @@ in
         cargoArtifacts = hostDeps;
       }
     );
+    # Dependencies: licenses, where they come from (deny.toml).
+    deny = craneLib.cargoDeny (
+      common
+      // {
+        pname = "multiboot";
+        src = lib.fileset.toSource {
+          root = ../.;
+          fileset = lib.fileset.union (lib.fileset.fromSource src) ../deny.toml;
+        };
+      }
+    );
     inherit (efi)
       x86_64
       aarch64
@@ -400,13 +411,15 @@ in
   # Linux tools (exfatprogs, util-linux, Wine...).
   // lib.optionalAttrs isLinux {
     # CI and test scripts (shellcheck) and GitHub workflows (actionlint,
-    # which runs shellcheck on their run: scripts too).
+    # which runs shellcheck on their run: scripts too; zizmor, for their
+    # security).
     lint-scripts =
       pkgs.runCommand "multiboot-lint-scripts"
         {
           nativeBuildInputs = [
             pkgs.shellcheck
             pkgs.actionlint
+            pkgs.zizmor
             pkgs.gitMinimal
             pkgs.powershell
           ];
@@ -429,6 +442,7 @@ in
               "\$e = \$null; [void][Management.Automation.Language.Parser]::ParseFile('$f', [ref]\$null, [ref]\$e); if (\$e) { \$e | Out-String; exit 1 }"
           done
           actionlint .github/workflows/*.yml
+          HOME=$TMPDIR zizmor --offline --no-progress --min-severity medium .github
           # Third-party actions: a full commit SHA, then its version tag
           # (Dependabot updates both).
           if grep -nE '^\s*(- )?uses:' .github/workflows/*.yml .github/actions/*/action.yml |

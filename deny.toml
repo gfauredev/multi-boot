@@ -1,0 +1,37 @@
+# Dependency policy (cargo-deny), for this workspace and fuzz/.
+# Licenses, sources and bans are part of CI's lints (nix/default.nix,
+# checks.deny); advisories, which change without any commit here, are checked
+# by .github/workflows/dependencies.yml. By hand:
+#   cargo deny check
+#   cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml check
+
+[advisories]
+# Yanked releases too.
+yanked = "deny"
+# Each with its reason; cargo-deny warns once one no longer applies.
+ignore = [
+  { id = "RUSTSEC-2026-0724", reason = "zbus < 6.9 can be cut off from D-Bus by a local user: availability only, and mb-cli makes a few short calls to UDisks2, which would fail. zbus 6 has no blocking API: needs a port of mb-cli's device.rs" },
+]
+
+[licenses]
+# Compatible with GPL-3.0-or-later. For a crate under several (A OR B), one
+# is enough.
+allow = [
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "GPL-3.0-or-later",
+  "MIT",
+  "MPL-2.0",
+  "NCSA", # libfuzzer-sys (fuzz/ only)
+  "Unicode-3.0",
+]
+# The two workspaces do not use the same ones.
+unused-allowed-license = "allow"
+
+[bans]
+# Some are only fixed by the crates in between: reported, not refused.
+multiple-versions = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

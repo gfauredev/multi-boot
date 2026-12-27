@@ -1,0 +1,36 @@
+# Known vulnerabilities, unmaintained and yanked releases among the Rust
+# dependencies (cargo-deny, the RustSec database): on pull requests that
+# change them, and every day, since advisories come out without any change
+# here. Not part of the ci workflow, so that a new advisory does not block
+# an unrelated pull request. Exceptions, with their reasons: deny.toml.
+# Licenses and sources are checked by ci (its lints).
+on:
+  pull_request:
+    paths: ['**/Cargo.toml', '**/Cargo.lock', 'deny.toml', '.github/workflows/dependencies.yml']
+  schedule:
+    - cron: '53 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependencies-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  advisories:
+    name: advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      # The cargo-deny of the pinned nixpkgs (flake.lock).
+      - name: multiboot
+        run: ci/run.sh advisories nix run --inputs-from . nixpkgs#cargo-deny -- check advisories
+      - name: fuzz
+        if: ${{ !cancelled() }}
+        run: ci/run.sh advisories-fuzz nix run --inputs-from . nixpkgs#cargo-deny -- --manifest-path fuzz/Cargo.toml --config deny.toml check advisories
