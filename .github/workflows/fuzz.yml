@@ -42,6 +42,8 @@ jobs:
       keys: ${{ steps.plan.outputs.keys }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Plan
         id: plan
         env:
@@ -66,8 +68,11 @@ jobs:
         target: ${{ fromJSON(needs.plan.outputs.targets) }}
     env:
       CARGO_FUZZ_VERSION: 0.13.2
+      FUZZ_TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Toolchain
         run: |
           rustup toolchain install nightly --profile minimal
@@ -84,13 +89,13 @@ jobs:
       - name: Fuzz ${{ matrix.target }} for ${{ env.SECONDS_PER_TARGET }} s
         working-directory: fuzz
         run: |
-          ../ci/run.sh "fuzz-${{ matrix.target }}" cargo +nightly fuzz run -O "${{ matrix.target }}" \
-            "corpus/${{ matrix.target }}" -- \
+          ../ci/run.sh "fuzz-$FUZZ_TARGET" cargo +nightly fuzz run -O "$FUZZ_TARGET" \
+            "corpus/$FUZZ_TARGET" -- \
             -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb=2048 -max_len=1048576 -timeout=10
       - name: Minimize the corpus
         if: success()
         working-directory: fuzz
-        run: cargo +nightly fuzz cmin -O "${{ matrix.target }}" "corpus/${{ matrix.target }}" -- -rss_limit_mb=2048
+        run: cargo +nightly fuzz cmin -O "$FUZZ_TARGET" "corpus/$FUZZ_TARGET" -- -rss_limit_mb=2048
       - name: Save the corpus
         if: success() && github.event_name != 'pull_request'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
