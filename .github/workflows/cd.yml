@@ -18,10 +18,14 @@
 #   bundles (x86_64, aarch64);
 # - Windows: multiboot.exe (x86_64, i686, aarch64; cross-built with Nix);
 # - macOS: universal binary (Apple silicon and Intel);
-# - Secure Boot bundle when MB_SB_KEY and MB_SB_CERT secrets are set;
+# - Secure Boot bundle (forks: when MB_SB_KEY and MB_SB_CERT are set);
 # - SHA256SUMS.
 # Each has a signed build attestation (SLSA provenance: this workflow, commit
 # and run), checked with `gh attestation verify FILE --repo OWNER/REPO`.
+#
+# The secrets (MB_SB_KEY, MB_SB_CERT, CACHIX_AUTH_TOKEN) belong to the
+# `release` environment, which only v* tags may use: no workflow run of a
+# branch or pull request can read them.
 on:
   push:
     tags: ['v[0-9]*']
@@ -37,6 +41,8 @@ jobs:
   linux:
     name: build Linux, Windows and Flatpak assets
     runs-on: ubuntu-latest
+    # Signs the Secure Boot bundle.
+    environment: release
     permissions:
       contents: read
       # Validate tag looks up CI's pass record (an artifact).
@@ -46,6 +52,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Validate tag
         env:
@@ -120,9 +127,15 @@ jobs:
         env:
           MB_SB_KEY: ${{ secrets.MB_SB_KEY }}
           MB_SB_CERT: ${{ secrets.MB_SB_CERT }}
+          FORK: ${{ github.event.repository.fork }}
         run: |
           set -euo pipefail
           if [ -z "$MB_SB_KEY" ] || [ -z "$MB_SB_CERT" ]; then
+            # An immutable release could never get its bundle back.
+            if [ "$FORK" != true ]; then
+              echo "::error title=Secure Boot::no MB_SB_KEY/MB_SB_CERT secrets: add them to the release environment (Settings, Environments), then re-run this workflow"
+              exit 1
+            fi
             echo "::notice title=Secure Boot::no MB_SB_KEY/MB_SB_CERT secrets: release without a Secure Boot bundle"
             exit 0
           fi
@@ -169,6 +182,8 @@ jobs:
       VERSION: ${{ needs.linux.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: flatpak-aarch64
@@ -199,6 +214,8 @@ jobs:
       VERSION: ${{ needs.linux.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: payloads
@@ -320,6 +337,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Prune
         env:
           GH_TOKEN: ${{ github.token }}
@@ -329,6 +348,7 @@ jobs:
     name: push the Nix build to Cachix
     needs: publish
     runs-on: ubuntu-latest
+    environment: release
     steps:
       - name: Token
         env:
@@ -341,6 +361,8 @@ jobs:
       - name: Free disk space
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           extra_nix_config: |
@@ -375,8 +397,11 @@ jobs:
     name: push the macOS Nix build to Cachix
     needs: publish
     runs-on: macos-latest
+    environment: release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
         with:
