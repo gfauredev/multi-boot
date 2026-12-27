@@ -31,7 +31,8 @@
 #
 # Every test unit runs only if its inputs changed since it last passed
 # (ci/plan.sh: Nix store paths and Git trees it depends on;
-# .github/actions/passed records a pass). A manual run can force units:
+# .github/actions/passed records a pass). A version bump alone runs only
+# the quick units the version matters to. A manual run can force units:
 # "all", or names (e.g. "power-loss vm-bios-nixos-window").
 on:
   pull_request:

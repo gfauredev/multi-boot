@@ -21,6 +21,9 @@
 #                                 for `feat:`, else patch
 #   ci/version.sh commit|cmt      commit the version files
 #   ci/version.sh tag             create annotated tag vX.Y.Z
+#   ci/version.sh blank           set 0.0.0 and drop the metainfo's releases:
+#                                 the same files whatever the version (for
+#                                 ci/plan.sh, in a throwaway checkout)
 #   ci/version.sh --self-test
 # Commands chain, run in order, stopping at the first failure:
 #   ci/version.sh bump cmt tag
@@ -226,6 +229,17 @@ tag_version() {
   echo "tagged $tag at $(git -C "$repo" rev-parse --short HEAD)"
 }
 
+# Undoes all that set_version writes: two commits that differ only by a
+# version bump are then the same.
+blank_version() {
+  local tmp
+  set_version 0.0.0 >/dev/null
+  tmp=$(mktemp)
+  sed '/^ *<release version="[^"]*"[^>]*\/>$/d' "$meta" >"$tmp"
+  cat "$tmp" >"$meta"
+  rm -f "$tmp"
+}
+
 usage() {
   [ $# = 0 ] || echo "$*" >&2
   sed -n '/^# Usage:/,/^[^#]/{/^#/p}' "$0" >&2
@@ -234,7 +248,7 @@ usage() {
 
 # In a repository of its own, with a copy of this script.
 self_test() {
-  local tmp f
+  local tmp f got
   tmp=$(mktemp -d)
   # shellcheck disable=SC2064 # expanded now: $tmp is local
   trap "rm -rf '$tmp'" EXIT
@@ -298,6 +312,23 @@ self_test() {
   # An explicit level counts from Cargo.toml; a higher version is kept.
   run bump minor bump && [ "$(run && cat "$tmp/.git/out")" = 0.11.0 ] || fail "bump minor bump"
   run bump cmt tag || fail "bump cmt tag"
+  # Blanked, a bump changes nothing, but any other change still shows.
+  blank_tree() {
+    git -C "$tmp" checkout -qf --detach "$1"
+    run blank || fail "blank $1"
+    git -C "$tmp" add -u
+    git -C "$tmp" write-tree
+    git -C "$tmp" reset -q --hard
+  }
+  f=$(git -C "$tmp" rev-parse HEAD)
+  got=$(blank_tree "$f") || exit 1
+  [ -n "$got" ] && [ "$got" = "$(blank_tree "$f~1")" ] || fail "blank: a bump shows"
+  git -C "$tmp" checkout -qf --detach "$f"
+  echo '# other' >>"$tmp/Cargo.toml"
+  git -C "$tmp" commit -qam "fix: a"
+  f=$(blank_tree HEAD) || exit 1
+  [ -n "$f" ] && [ "$f" != "$got" ] || fail "blank: hides another change"
+  git -C "$tmp" checkout -qf --detach v0.11.0
   # Nothing to release: the chain stops there.
   run bump cmt tag && fail "bump without a commit"
   grep -q 'no commit since v0.11.0' "$tmp/.git/out" || fail "bump without a commit: message"
@@ -336,21 +367,21 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     # The level is optional: a command name here is the next step.
-    "" | set | check | bump | commit | cmt | tag) ;;
+    "" | set | check | bump | commit | cmt | tag | blank) ;;
     *) usage "bump: not major, minor or patch: $1" ;;
     esac
     ;;
   check)
     # TAG is optional: a command name here is the next step.
     case ${1-set} in
-    set | check | bump | commit | cmt | tag) ;;
+    set | check | bump | commit | cmt | tag | blank) ;;
     *)
       arg=$1
       shift
       ;;
     esac
     ;;
-  commit | cmt | tag) ;;
+  commit | cmt | tag | blank) ;;
   *) usage "unknown command: $cmd" ;;
   esac
   steps+=("$cmd" "$arg")
@@ -368,5 +399,6 @@ for ((i = 0; i < ${#steps[@]}; i += 2)); do
     ;;
   commit | cmt) commit_version ;;
   tag) tag_version ;;
+  blank) blank_version ;;
   esac
 done

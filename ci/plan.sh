@@ -12,7 +12,10 @@
 #
 # A unit's key hashes its inputs (see inputs() below): the Nix store paths
 # of what it builds or runs (which change with any source they depend on),
-# the Git trees of the files it reads, and some values. Once the unit
+# the Git trees of the files it reads, and some values. The version is not
+# one of them (it is blanked first: ci/version.sh blank), so that a version
+# bump alone, which touches every build, does not run everything again; it
+# is for the units it matters to (VERSIONED below), all quick. Once the unit
 # passes, the job records it twice (.github/actions/passed): an empty cache
 # entry and an artifact, both named after the key. A later run (of any
 # branch, pull request or tag; never trusted from a fork) finding either
@@ -52,9 +55,19 @@ rust=(git:crates git:Cargo.toml git:Cargo.lock git:rust-toolchain.toml git:.carg
 testdata=("nix:packages.$linux.test-iso-payload" "nix:packages.$linux.test-disk-payload"
   "nix:packages.$linux.payload" "nix:packages.$linux.sb-test-bundle")
 
-# inputs UNIT: sets HEAVY_UNIT (0|1) and IN (the unit's inputs).
+# inputs UNIT: sets HEAVY_UNIT (0|1), VERSIONED (0|1: runs again for a new
+# version) and IN (the unit's inputs).
 inputs() {
   HEAVY_UNIT=0
+  VERSIONED=0
+  case $1 in
+  # What is built, checked or shown with the version, packages included
+  # (e2e-linux also upgrades from the previous release), then one boot per
+  # loader that embeds it: UEFI, BIOS (whose size is limited), and signed
+  # (SBAT, which shim reads).
+  format | lint | build | reproducibility | unit-tests | cli-arches | e2e-* | flatpak | \
+    vm-payload | vm-bios-payload | vm-sb-payload) VERSIONED=1 ;;
+  esac
   IN=(git:ci/run.sh)
   case $1 in
   format) IN+=("nix:checks.$linux.fmt" "nix:checks.$linux.nixfmt") ;;
@@ -134,23 +147,48 @@ inputs() {
 }
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+cleanup() {
+  [ ! -e "$tmp/blank" ] || git worktree remove --force "$tmp/blank" || true
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
 
+# HEAD with its version blanked: a checkout of its own, and its Git tree.
+blank_tree=""
+make_blank() {
+  git worktree add -q --detach "$tmp/blank" HEAD
+  "$tmp/blank/ci/version.sh" blank
+  git -C "$tmp/blank" add -u
+  blank_tree=$(git -C "$tmp/blank" write-tree)
+}
+for unit in "$@"; do
+  inputs "$unit"
+  if [ "$VERSIONED" = 0 ]; then
+    make_blank
+    break
+  fi
+done
+
+# The functions below read HEAD if VERSIONED=1, else the blanked tree.
 # Store paths, one evaluation per attribute set (e.g. checks.x86_64-linux).
 nix_path() { # SET.ATTR
-  local set=${1%.*} attr=${1##*.} f
-  f="$tmp/nix-${set//\//_}.json"
+  local set=${1%.*} attr=${1##*.} f dir=.
+  [ "$VERSIONED" = 1 ] || dir=$tmp/blank
+  f="$tmp/nix-$VERSIONED-${set//\//_}.json"
   if [ ! -e "$f" ]; then
-    nix eval --json ".#$set" --apply 'builtins.mapAttrs (_: d: d.outPath)' > "$f" 2> "$tmp/nix.err" ||
+    # From the directory: Nix then reads the files Git tracks there.
+    (cd "$dir" && nix eval --json ".#$set" --apply 'builtins.mapAttrs (_: d: d.outPath)') > "$f" 2> "$tmp/nix.err" ||
       { cat "$tmp/nix.err" >&2; echo "nix eval .#$set failed" >&2; exit 1; }
   fi
   jq -er --arg a "$attr" '.[$a]' "$f" || { echo "no $set.$attr" >&2; exit 1; }
 }
 
 value() { # INPUT -> its current value
+  local tree=HEAD
+  [ "$VERSIONED" = 1 ] || tree=$blank_tree
   case $1 in
   nix:*) nix_path "${1#nix:}" ;;
-  git:*) git rev-parse "HEAD:${1#git:}" 2>/dev/null || echo none ;;
+  git:*) git rev-parse "$tree:${1#git:}" 2>/dev/null || echo none ;;
   value:*) echo "${1#value:}" ;;
   release:latest)
     if [ -n "${GH_TOKEN:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
