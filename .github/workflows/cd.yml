@@ -5,9 +5,11 @@
 #      merge into main once CI passes;
 #   2. tag main and push (`git tag vX.Y.Z && git push origin vX.Y.Z`).
 #
-# No test suite runs here (everything was already verified in the PR before
-# merging into main); this workflow only validates the tag (SemVer matching
-# Cargo.toml, commit on main, not already released), builds the release
+# No test suite runs here: the tagged Git tree must already have passed the
+# full CI (its pass-tree-<sha> artifact, recorded by the CI job of ci.yml, in
+# the PR or on main); without that record nothing is built or published. This
+# workflow validates the tag (SemVer matching Cargo.toml, commit on main,
+# passed CI, not already released), builds the release
 # assets, publishes an immutable GitHub release, prunes old releases, and
 # pushes the Linux and macOS Nix builds to gfauredev.cachix.org.
 #
@@ -33,6 +35,10 @@ jobs:
   linux:
     name: build Linux, Windows and Flatpak assets
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Validate tag looks up CI's pass record (an artifact).
+      actions: read
     outputs:
       version: ${{ steps.build.outputs.version }}
     steps:
@@ -53,6 +59,20 @@ jobs:
             echo "::error title=release::tag $GITHUB_REF_NAME is not on $DEFAULT_BRANCH: merge a PR into $DEFAULT_BRANCH before tagging"
             exit 1
           fi
+          # The full CI passed on exactly this tree (same record as ci.yml's
+          # gate; never one made by a fork). No record, or no answer: refuse.
+          tree=$(git rev-parse 'HEAD^{tree}')
+          if ! at=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=pass-tree-$tree&per_page=100" --jq '[.artifacts[]
+            | select((.expired | not) and .workflow_run.head_repository_id == .workflow_run.repository_id)
+            | .created_at] | first // empty'); then
+            echo "::error title=release::cannot look up the CI pass record of $GITHUB_REF_NAME: re-run this workflow"
+            exit 1
+          fi
+          if [ -z "$at" ]; then
+            echo "::error title=release::$GITHUB_REF_NAME has not passed the full CI (no pass-tree-$tree artifact): once CI passes on this commit (run the ci workflow on $DEFAULT_BRANCH if none did), re-run this workflow"
+            exit 1
+          fi
+          echo "Tree ${tree:0:12} passed the full CI (recorded $at)."
           # Immutable releases: fail fast before building if already published.
           if state=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" --jq 'if .draft then "draft" else "published" end' 2>/dev/null) &&
             [ "$state" = published ]; then

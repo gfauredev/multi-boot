@@ -247,8 +247,9 @@ any type (`!` before the colon, as in `chore!:`, or a `BREAKING CHANGE:` line),
 minor for a `feat:`, patch otherwise.
 
 Commands chain, stopping at the first failure: `ci/version.sh bump cmt tag`
-bumps, commits and tags. Push the tag only once its commit is on `main`: the
-release workflow refuses it otherwise.
+bumps, commits and tags. Push the tag only once its commit is on `main` and has
+passed the full CI: the release workflow refuses it otherwise. If the tag was
+pushed too early, re-run that workflow once CI has passed.
 
 ## Reference
 
