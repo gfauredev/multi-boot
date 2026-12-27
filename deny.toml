@@ -8,10 +8,6 @@
 [advisories]
 # Yanked releases too.
 yanked = "deny"
-# Each with its reason; cargo-deny warns once one no longer applies.
-ignore = [
-  { id = "RUSTSEC-2026-0724", reason = "zbus < 6.9 can be cut off from D-Bus by a local user: availability only, and mb-cli makes a few short calls to UDisks2, which would fail. zbus 6 has no blocking API: needs a port of mb-cli's device.rs" },
-]
 
 [licenses]
 # Compatible with GPL-3.0-or-later. For a crate under several (A OR B), one

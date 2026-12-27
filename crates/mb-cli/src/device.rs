@@ -314,16 +314,19 @@ mod os {
         use std::path::Path;
 
         use anyhow::{Context, Result, bail};
-        use zbus::blocking::Connection;
-        use zbus::zvariant::{OwnedFd, OwnedObjectPath, Value};
+        use zbus::{Connection, OwnedFd, OwnedObjectPath, Variant};
 
         const DEST: &str = "org.freedesktop.UDisks2";
 
         pub fn open(path: &Path, write: bool, excl: i32) -> Result<File> {
-            let conn = Connection::system().context("no D-Bus system bus")?;
+            zbus::block_on(open_async(path, write, excl))
+        }
+
+        async fn open_async(path: &Path, write: bool, excl: i32) -> Result<File> {
+            let conn = Connection::system().await.context("no D-Bus system bus")?;
             let dev = path.to_str().context("non UTF-8 device path")?;
-            let spec = HashMap::from([("path", Value::from(dev))]);
-            let none: HashMap<&str, Value> = HashMap::new();
+            let spec = HashMap::from([("path", Variant::from(dev))]);
+            let none: HashMap<&str, Variant> = HashMap::new();
             let reply = conn
                 .call_method(
                     Some(DEST),
@@ -332,6 +335,7 @@ mod os {
                     "ResolveDevice",
                     &(spec, &none),
                 )
+                .await
                 .context("UDisks2 is not available")?;
             let objects: Vec<OwnedObjectPath> = reply.body().deserialize()?;
             let object = objects
@@ -345,13 +349,14 @@ mod os {
                     "Get",
                     &("org.freedesktop.UDisks2.Partition", "Number"),
                 )
+                .await
                 .is_ok()
             {
                 bail!("{dev} is a partition, not a whole disk");
             }
-            let mut opts: HashMap<&str, Value> = HashMap::new();
+            let mut opts: HashMap<&str, Variant> = HashMap::new();
             if write {
-                opts.insert("flags", Value::from(excl));
+                opts.insert("flags", Variant::from(excl));
             }
             let mode = if write { "rw" } else { "r" };
             let reply = conn
@@ -362,6 +367,7 @@ mod os {
                     "OpenDevice",
                     &(mode, opts),
                 )
+                .await
                 .context("UDisks2 refused to open the device")?;
             let fd: OwnedFd = reply.body().deserialize()?;
             Ok(File::from(std::os::fd::OwnedFd::from(fd)))

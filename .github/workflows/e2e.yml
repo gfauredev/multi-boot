@@ -2,6 +2,7 @@
 # (called by ci, in parallel with the boot tests): every command on image
 # files and on a real block device (a loop device, an attached raw image,
 # a VHD as \\.\PhysicalDriveN), with ci/e2e/cli.sh and ci/e2e/cli.ps1;
+# on Linux also without root, through UDisks2 (ci/e2e/udisks.sh);
 # the host crates' unit tests on macOS and Windows; the macOS universal
 # binary (Apple silicon + Intel); the Flatpak bundle (with Secure Boot
 # test bundle); the binaries for Linux and Windows on 64-bit ARM machines,
@@ -123,6 +124,13 @@ jobs:
         run: ci/run.sh e2e-linux-file ci/e2e/cli.sh bin/multiboot testdata file
       - name: Loop device
         run: ci/run.sh e2e-linux-device ci/e2e/cli.sh bin/multiboot testdata device
+      - name: Loop device through UDisks2, without root
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends udisks2 polkitd
+          sudo systemctl start polkit udisks2
+          sudo ci/run.sh e2e-linux-udisks ci/e2e/udisks.sh bin/multiboot
       - name: Previous release
         id: previous
         env:
