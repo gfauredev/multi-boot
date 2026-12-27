@@ -20,6 +20,8 @@
 # - macOS: universal binary (Apple silicon and Intel);
 # - Secure Boot bundle when MB_SB_KEY and MB_SB_CERT secrets are set;
 # - SHA256SUMS.
+# Each has a signed build attestation (SLSA provenance: this workflow, commit
+# and run), checked with `gh attestation verify FILE --repo OWNER/REPO`.
 on:
   push:
     tags: ['v[0-9]*']
@@ -225,6 +227,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # Build attestations: sign as this workflow run, and store them.
+      id-token: write
+      attestations: write
     env:
       VERSION: ${{ needs.linux.outputs.version }}
     steps:
@@ -239,6 +244,11 @@ jobs:
           sha256sum -- * > ../SHA256SUMS
           mv ../SHA256SUMS SHA256SUMS
           cat SHA256SUMS
+      # Before the release: nothing is published without its attestation.
+      - name: Attest the build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: assets/*
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -263,7 +273,7 @@ jobs:
           - Linux: \`multiboot-$VERSION-ARCH-linux\` (static; \`uname -m\` tells the architecture: \`x86_64\`, \`aarch64\`, \`i586\` for \`i586\` and \`i686\`, \`armv6\` for \`armv6l\` and \`armv7l\`), or the Flatpak: \`flatpak install --user multiboot-$VERSION-x86_64.flatpak\` (or \`aarch64\`), then \`flatpak run io.github.gfauredev.multiboot --help\`.
           - Windows: \`multiboot-$VERSION-x86_64-windows.exe\` (\`aarch64\` on ARM, \`i686\` for 32-bit Windows), from an administrator terminal; disks are \`\\\\.\\PhysicalDriveN\` (\`Get-Disk\`).
           - macOS (Apple silicon and Intel): \`multiboot-$VERSION-macos\`, with \`sudo\`; disks are \`/dev/diskN\` (\`diskutil list\`). Downloaded with a browser, first run \`xattr -d com.apple.quarantine multiboot-$VERSION-macos\`.
-          - Check downloads with \`sha256sum -c SHA256SUMS --ignore-missing\`.
+          - Check downloads with \`sha256sum -c SHA256SUMS --ignore-missing\`, and that this repository's release workflow built them with \`gh attestation verify FILE --repo $repo\`.
 
           See the README for usage and Secure Boot."
           id=""

@@ -251,6 +251,13 @@ bumps, commits and tags. Push the tag only once its commit is on `main` and has
 passed the full CI: the release workflow refuses it otherwise. If the tag was
 pushed too early, re-run that workflow once CI has passed.
 
+Every release asset has a signed build attestation, which tells the workflow and
+commit that built it:
+
+```bash
+gh attestation verify multiboot-1.2.3-x86_64-linux --repo gfauredev/multi-boot
+```
+
 ## Reference
 
 **Firmware and boot process**
