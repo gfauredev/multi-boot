@@ -37,6 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Plan
         id: plan
@@ -106,6 +107,8 @@ jobs:
       keys: ${{ steps.plan.outputs.keys }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Plan
         id: plan
         env:
@@ -126,8 +129,12 @@ jobs:
       fail-fast: false
       matrix:
         shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    env:
+      SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Tools
         run: |
           rustup show active-toolchain || rustup toolchain install
@@ -138,12 +145,13 @@ jobs:
           read -ra pkgs <<< "$PACKAGES"
           args=()
           for p in "${pkgs[@]}"; do args+=(-p "$p"); done
-          cargo mutants "${args[@]}" --shard "${{ matrix.shard }}/8"
-          code=$?
+          # `|| code=$?`: the shell runs with -e, and would stop here.
+          code=0
+          cargo mutants "${args[@]}" --shard "$SHARD/8" || code=$?
           # 2: missed mutants, 3: timeouts: reported, not failures.
           case $code in
             0) ;;
-            2 | 3) echo "::warning title=mutants::$(wc -l < mutants.out/missed.txt) mutant(s) no test caught (shard ${{ matrix.shard }})" ;;
+            2 | 3) echo "::warning title=mutants::$(wc -l < mutants.out/missed.txt) mutant(s) no test caught (shard $SHARD)" ;;
             *) exit "$code" ;;
           esac
       - uses: ./.github/actions/passed
@@ -153,7 +161,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "### Shard ${{ matrix.shard }}: $(wc -l < mutants.out/caught.txt 2>/dev/null || echo 0) caught, $(wc -l < mutants.out/missed.txt 2>/dev/null || echo 0) missed"
+            echo "### Shard $SHARD: $(wc -l < mutants.out/caught.txt 2>/dev/null || echo 0) caught, $(wc -l < mutants.out/missed.txt 2>/dev/null || echo 0) missed"
             echo '```'
             cat mutants.out/missed.txt 2>/dev/null
             echo '```'
